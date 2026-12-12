@@ -135,11 +135,10 @@ test("plan never exceeds 4 rounds; labs are only optional extras", () => {
   assert.deepStrictEqual(Array.from(plan.labs, (l) => l.lab).sort(), ["mullab", "sublab"]);
 });
 
-test("lab item only when the mode's window accuracy is below 90%", () => {
-  const rs = [].concat(rounds("sub", "intermediate", [96, 96, 96]));
-  assert.strictEqual(loadApp().buildPlan(rs, []).labs.length, 0);
-  const low = [].concat(rounds("sub", "intermediate", [88, 88, 88]));
-  assert.strictEqual(loadApp().buildPlan(low, []).labs.length, 1);
+test("Sub Lab item only when sub's window accuracy is below 90%", () => {
+  const subLabs = (rs) => loadApp().buildPlan(rs, []).labs.filter((l) => l.lab === "sublab").length;
+  assert.strictEqual(subLabs(rounds("sub", "intermediate", [96, 96, 96])), 0);
+  assert.strictEqual(subLabs(rounds("sub", "intermediate", [88, 88, 88])), 1);
 });
 
 test("Sub Lab rounds never count as practice rounds for Start or stall", () => {

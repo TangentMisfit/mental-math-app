@@ -138,9 +138,9 @@ Weakest tags (dashboard): rank by miss rate, tiebreak by avg latency, minimum 3 
   2. **Calibrating**: modes in Calibrating.
   3. **Everything else**, sorted by pooled window accuracy, lowest first. Drill-status modes get a weak-spot (drill) round; others a normal round labeled with their gate status.
   - **Stall cap**: a mode+difficulty is stalled when it has >= 10 counted rounds, the pooled (question-weighted) accuracy of its last 5 counted rounds is not at least 2.0 points above the pooled accuracy of the 5 before those, and its gate is not Advance. A stalled mode gets at most 1 round, labeled "Maintenance (stalled)", always a normal (non-drill) round, keeping its place in the order above. Its mode card shows "Stalled".
-  - **Optional lab items** after the rounds: for each planned mode with a lab (`SETTINGS.plan.labs`: sub -> Sub Lab, mul -> Mul Lab) whose pooled window accuracy is below 90%, an optional item. Not counted toward the 4.
-    - Sub Lab: "Optional: Sub Lab", opens the lab screen.
-    - Mul Lab (`mulLabPlanStage`): "Optional: Mul Lab › Combine" when add advanced or mul intermediate is not at Advance, unless the pooled accuracy of the last 3 Mul Lab Facts rounds is < 95% (then "› Facts"). Both at Advance -> Facts. No Facts rounds yet counts as not below 95%. The Go button starts that stage directly.
+  - **Optional lab items** after the max-4 plan rounds. Not counted toward the 4.
+    - Sub Lab: when sub is a planned mode and its pooled window accuracy is below 90%, "Optional: Sub Lab", which opens the lab screen.
+    - Mul Lab (`mulLabPlanStage`): at most one item, shown when EITHER add advanced OR mul intermediate is not at Advance, regardless of whether mul is in the plan or its pooled accuracy. Stage: "Optional: Mul Lab › Combine", unless the pooled accuracy of the last 3 Mul Lab Facts rounds is < 95% (then "› Facts"); no Facts rounds yet counts as not below 95%. Both at Advance -> no Mul Lab item. The Go button starts that stage directly.
   - Speed-focus tags are listed on a separate "Speed focus" line, not as plan items.
 - **Weak-spot round** (modes in Drill), logged `drill=true`. Drill tag selection (`SETTINGS.drill`):
   - History: the last 10 rounds of the same mode+difficulty that are counted rounds or drill rounds (no legacy, no labs), and their answered (non-skipped) questions.
@@ -155,7 +155,7 @@ Weakest tags (dashboard): rank by miss rate, tiebreak by avg latency, minimum 3 
   - div: check, e.g. "444 ÷ 12: 37 × 12 = 444".
   - Mul Lab combine: column view, e.g. "360 + 48: 60 + 48 = 108, so 300 + 108 = 408".
   - Other labs (Sub Lab, Mul Lab facts): no breakdown line; the correct answer only.
-- **Self-test**: open the app with `?selftest=1`; `runSelfTest()` logs results to the console. Synthetic data only, never touches stored data. Checks window building (17-q rounds stop at >= 60 q; min 3, max 6 rounds), gate outcomes (pooled 92.5% -> not Advance; pooled 96% with a round at 85% -> Hold; pooled 89% -> Drill), and 500 Combine samples. `tests/selftest.js` runs it under node.
+- **Self-test**: open the app with `?selftest=1`; `runSelfTest()` logs results to the console. Synthetic data only, never touches stored data. Checks window building (17-q rounds stop at >= 60 q; min 3, max 6 rounds), gate outcomes (pooled 92.5% -> not Advance; pooled 96% with a round at 85% -> Hold; pooled 89% -> Drill), the Mul Lab plan extra (add adv Hold + mul Advance -> Combine; add adv Advance + mul Hold at 93% pooled -> Combine; both Advance -> no Mul Lab extra), and 500 Combine samples. `tests/selftest.js` runs it under node.
 - Dark mode via `prefers-color-scheme`.
 
 ## Sub Lab (v1.x)
@@ -188,7 +188,7 @@ Scaffold rounding rule: r = next hundred above b if (r - b) <= 30, else r = next
 - Speed reference keys: `all`, a tag, or `!tag` (answers without that tag). Display only.
 
 ## Mul Lab (v1.x)
-Practice-only multiplication drills, opened from the Mul Lab button on the Multiplication card (and offered as an optional Today's plan item when mul's window accuracy is below 90%; see Today's plan for which stage). Stages (the lab screen's stage picker): **Facts** and **Combine**.
+Practice-only multiplication drills, opened from the Mul Lab button on the Multiplication card (and offered as an optional Today's plan item while add advanced or mul intermediate is not at Advance; see Today's plan). Stages (the lab screen's stage picker): **Facts** and **Combine**.
 
 - Logged to the normal round and question logs with mode `mullab`, difficulty = stage id (`facts` or `combine`), `sublab=false`, `drill=false`.
 - **Excluded from every gate window and from Today's plan rules**, like Sub Lab: `getQualifyingRounds` and `practiceRounds` reject lab modes via `isLabMode`; `drillHistoryRounds` skips lab rows; `mullab` is not in `SETTINGS.modes`, so `computeGate`, `refreshUnlocks`, `renderDashboard`, and `buildPlan` never evaluate it; `startRound`/`endRound` compute no gate for lab rounds.
@@ -222,3 +222,4 @@ Practice-only multiplication drills, opened from the Mul Lab button on the Multi
 
 ## Changelog
 - **v1.7.0**: PWA update flow (network-first HTML, update banner, no reload mid-round). Round length setting (120/180/300 s, default 180) used by all rounds and logged in `round_seconds`. Pooled gates: counted rounds need >= 8 answered, window grows to >= 60 questions (3-6 rounds), Drill/Advance on pooled accuracy plus per-round floors (75% / 88%) and a tag rule (>= 8 attempts, >= 20% miss); mode card shows "X% over N q"; stall rule uses question-weighted pooled accuracy of counted rounds. Drill tag selection from the last 10 rounds (weak tag: >= 15 attempts, >= 10% miss, >= 1.5× overall miss rate), 60% targeted round-robin. Mul Lab Combine stage, and the plan's Mul Lab extra picks Combine or Facts. End-of-round miss review with a per-mode breakdown line. `?selftest=1` console self-test. No CSV column changes.
+- **v1.7.1**: Version bump only for the label: commit 11f71ce shipped the v1.7.0 features under the already-used v1.7.0 label (the PWA update release), so phones on it saw no version change; v1.7.1 makes the header and update banner show the new version. Today's plan Mul Lab extra now appears whenever add advanced or mul intermediate is not at Advance, independent of the planned rounds and mul's pooled accuracy (at most one; none when both are at Advance). Stage choice unchanged. Self-test covers the new trigger.

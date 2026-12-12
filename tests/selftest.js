@@ -145,10 +145,20 @@ test("Facts kept when its last-3-round pooled accuracy is < 95%", () => {
   assert.strictEqual(app.buildPlan(mulRounds([70, 75, 81]).concat(good), []).labs[0].stage, "combine");
 });
 
-test("Facts when add advanced and mul intermediate are both at Advance", () => {
+test("no Mul Lab extra when add advanced and mul intermediate are both at Advance", () => {
   const rounds = mulRounds([100, 100, 100], "add", "advanced", "aa").concat(mulRounds([100, 100, 100], "mul", "intermediate", "mi"));
-  assert.strictEqual(app.mulLabPlanStage(rounds, []), "facts");
+  assert.strictEqual(app.mulLabPlanStage(rounds, []), null);
+  assert.strictEqual(app.buildPlan(rounds, []).labs.filter((l) => l.lab === "mullab").length, 0);
   assert.strictEqual(app.mulLabPlanStage(rounds.slice(0, 3), []), "combine");
+});
+
+test("Mul Lab extra shown even when mul is not in the plan or is at/above 90%", () => {
+  // mul intermediate Hold at 93% pooled; add advanced has no rounds (Calibrating)
+  const plan = app.buildPlan(mulRounds([93, 93, 93]), []);
+  assert.strictEqual(plan.labs.filter((l) => l.lab === "mullab").length, 1);
+  // no rounds at all: mul is planned only as Start, extra still offered once
+  const empty = app.buildPlan([], []);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(empty.labs)), [{ lab: "mullab", forMode: "mul", stage: "combine" }]);
 });
 
 console.log("Stall rule");

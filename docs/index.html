@@ -301,7 +301,7 @@
    SETTINGS — every tunable value lives here
    ============================================================ */
 var SETTINGS = {
-  appVersion: "v1.7.0",
+  appVersion: "v1.7.1",
   // Round length (ROUND_SECONDS): chosen in Settings, stored in mma_round_seconds.
   // Applies to normal, drill, and lab rounds; round_seconds logs the value used.
   roundSecondsOptions: [120, 180, 300],
@@ -1602,21 +1602,22 @@ function isStalled(rounds, mode, difficulty, gate) {
   return pooledWindowAccuracy(last) - pooledWindowAccuracy(prev) < c.stallMinGainPts;
 }
 
-// Mul Lab stage for the plan extra: Combine while add advanced or mul
-// intermediate is not at Advance, unless Facts' last-3-round pooled accuracy
-// is below factsKeepPct (then Facts).
+// Mul Lab plan extra: offered while add advanced OR mul intermediate is not at
+// Advance, whether or not mul is in the plan. Stage: Combine, unless Facts'
+// last-3-round pooled accuracy is below factsKeepPct (then Facts). Returns the
+// stage, or null when both are at Advance (no Mul Lab extra).
 function mulLabPlanStage(rounds, questions) {
   var c = SETTINGS.plan;
   var facts = rounds
     .filter(function (r) { return r.mode === "mullab" && r.difficulty === "facts"; })
     .sort(function (a, b) { return new Date(b.timestamp) - new Date(a.timestamp); })
     .slice(0, c.factsKeepRounds);
-  var factsAcc = pooledWindowAccuracy(facts);
-  if (factsAcc != null && factsAcc < c.factsKeepPct) return "facts";
-  var needCombine = c.combineWhenNotAdvance.some(function (md) {
+  var needExtra = c.combineWhenNotAdvance.some(function (md) {
     return computeGate(md[0], md[1], rounds, questions).status !== "Advance";
   });
-  return needCombine ? "combine" : "facts";
+  if (!needExtra) return null;
+  var factsAcc = pooledWindowAccuracy(facts);
+  return factsAcc != null && factsAcc < c.factsKeepPct ? "facts" : "combine";
 }
 
 // Today's plan, max SETTINGS.plan.maxRounds rounds, one per mode:
@@ -1661,9 +1662,12 @@ function buildPlan(rounds, questions) {
   var labs = [];
   items.forEach(function (it) {
     var lab = SETTINGS.plan.labs[it.mode];
-    if (!lab || it.accuracy == null || it.accuracy >= SETTINGS.plan.labAccuracyPct) return;
-    labs.push({ lab: lab, forMode: it.mode, stage: lab === "mullab" ? mulLabPlanStage(rounds, questions) : null });
+    if (!lab || lab === "mullab" || it.accuracy == null || it.accuracy >= SETTINGS.plan.labAccuracyPct) return;
+    labs.push({ lab: lab, forMode: it.mode, stage: null });
   });
+  // At most one Mul Lab extra, independent of the planned rounds.
+  var mulStage = mulLabPlanStage(rounds, questions);
+  if (mulStage) labs.push({ lab: "mullab", forMode: "mul", stage: mulStage });
 
   var focus = entries.filter(function (e) { return e.gate.speedFocus.length; })
     .map(function (e) { return { mode: e.mode, level: e.level, speedFocus: e.gate.speedFocus }; });
@@ -2319,6 +2323,32 @@ function runSelfTest() {
   var g3 = computeGate("add", "intermediate", mk([[40, 36], [40, 35], [20, 18]]), []);
   check("pooled 89% -> Drill", g3.status === "Drill" && Math.abs(g3.pooledAccuracy - 89) < 1e-9,
     g3.label + " · " + fmtPct(g3.pooledAccuracy) + " · " + g3.reason);
+
+  // d) Mul Lab plan extra trigger
+  function mkm(mode, difficulty, specs, prefix) {
+    return specs.map(function (sp, i) {
+      return { timestamp: new Date(base - i * 60000).toISOString(), mode: mode, difficulty: difficulty,
+        round_seconds: 180, asked: sp[0], correct: sp[1], accuracy: Math.round(sp[1] / sp[0] * 1000) / 10,
+        avg_time_ms: 3000, round_id: prefix + i, drill: false, legacy: false, sublab: false };
+    });
+  }
+  function mulExtra(rs) {
+    return buildPlan(rs, []).labs.filter(function (l) { return l.lab === "mullab"; });
+  }
+  var addAdv = mkm("add", "advanced", rep(3, [20, 20]), "aa");
+  var addHold = mkm("add", "advanced", rep(3, [20, 18]), "ah");
+  var mulAdv = mkm("mul", "intermediate", rep(3, [20, 20]), "ma");
+  var mulHold = mkm("mul", "intermediate", rep(3, [100, 93]), "mh");
+  var gAddHold = computeGate("add", "advanced", addHold, []), gMulHold = computeGate("mul", "intermediate", mulHold, []);
+  var e1 = mulExtra(addHold.concat(mulAdv));
+  check("add adv Hold, mul Advance -> Combine shown", gAddHold.status === "Hold" && e1.length === 1 && e1[0].stage === "combine",
+    "add adv " + gAddHold.label + ", extras " + e1.map(function (l) { return l.stage; }).join(","));
+  var e2 = mulExtra(addAdv.concat(mulHold));
+  check("add adv Advance, mul Hold at 93% -> Combine shown",
+    gMulHold.status === "Hold" && Math.abs(gMulHold.pooledAccuracy - 93) < 1e-9 && e2.length === 1 && e2[0].stage === "combine",
+    "mul " + gMulHold.label + " " + fmtPct(gMulHold.pooledAccuracy) + ", extras " + e2.map(function (l) { return l.stage; }).join(","));
+  var e3 = mulExtra(addAdv.concat(mulAdv));
+  check("both Advance -> no Mul Lab extra", e3.length === 0, e3.length + " Mul Lab extras");
 
   // c) combine generator
   var bad = 0, sample = "";
