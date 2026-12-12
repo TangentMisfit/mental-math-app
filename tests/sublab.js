@@ -78,20 +78,21 @@ test("every sub generator question carries exactly one borrow-count tag matching
   });
 });
 
-test("borrow-count tag uses the existing >=3 attempt minimum in the Drill gate", () => {
+test("borrow-count tag counts toward the Drill tag rule (>= 8 attempts, >= 20% miss)", () => {
   const mk = (id) => ({ timestamp: new Date().toISOString(), mode: "sub", difficulty: "advanced", asked: 20, correct: 20,
     accuracy: 100, avg_time_ms: 1000, round_id: id, drill: false, legacy: false });
   const rounds = [mk("rA"), mk("rB"), mk("rC")];
   const q = (rid, question, correct) => ({ round_id: rid, mode: "sub", difficulty: "advanced", question, correct, skipped: false, latency_ms: 1000 });
-  // 2 misses on borrow1 (one borrow:ones, one borrow:tens): below the 3-attempt minimum -> not Drill
-  const two = [q("rA", "532 - 115 = ?", false), q("rB", "512 - 371 = ?", false)];
-  assert.notStrictEqual(app.computeGate("sub", "advanced", rounds, two).status, "Drill");
-  // 3rd borrow1 attempt (correct): borrow1 now has 3 attempts, 67% miss -> Drill,
-  // even though no positional tag reaches 3 attempts.
-  const three = two.concat([q("rC", "642 - 115 = ?", true)]);
-  const g = app.computeGate("sub", "advanced", rounds, three);
+  // borrow1 via borrow:ones (532 - 115) and borrow:tens (512 - 371): 4 each, so
+  // no positional tag reaches 8 attempts. 2 misses.
+  const rows = [];
+  for (let i = 0; i < 4; i++) rows.push(q("rA", "532 - 115 = ?", i !== 0), q("rB", "512 - 371 = ?", i !== 0));
+  // 7 attempts: below the minimum -> not Drill
+  assert.notStrictEqual(app.computeGate("sub", "advanced", rounds, rows.slice(0, 7)).status, "Drill");
+  // 8 attempts, 25% miss -> Drill, though no positional tag reaches 8 attempts
+  const g = app.computeGate("sub", "advanced", rounds, rows);
   assert.strictEqual(g.status, "Drill");
-  assert.ok(g.tagStats.some((t) => t.tag === "borrow1" && t.attempts === 3));
+  assert.deepStrictEqual(Array.from(g.drillTags, (t) => t.tag), ["borrow1"]);
 });
 
 console.log("Sub Lab generators (" + N + " questions each)");

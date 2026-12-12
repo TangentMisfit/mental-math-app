@@ -273,17 +273,53 @@ function makeRound(overrides) {
   }, overrides);
 }
 
-test("Calibrating when fewer than 3 qualifying rounds", () => {
+// Consistent asked/correct/accuracy.
+function mr(asked, correct, overrides) {
+  return makeRound(Object.assign({ asked, correct, accuracy: Math.round(correct / asked * 1000) / 10 }, overrides || {}));
+}
+// Distinct descending timestamps: first entry is newest.
+function ordered(list) {
+  const base = Date.UTC(2026, 0, 1);
+  return list.map((r, i) => Object.assign(r, { timestamp: new Date(base - i * 60000).toISOString() }));
+}
+
+test("Calibrating when fewer than 3 counted rounds", () => {
   const rounds = [makeRound({}), makeRound({})];
   const gate = app.computeGate("add", "intermediate", rounds, []);
   assert.strictEqual(gate.status, "Calibrating");
-  assert.strictEqual(gate.label, "Calibrating (2/3)");
+  assert.strictEqual(gate.label, "Calibrating (2/3, 40/60 q)");
 });
 
-test("rounds below minAnswered do not qualify", () => {
-  const rounds = [makeRound({ asked: 5 }), makeRound({ asked: 9 }), makeRound({ asked: 3 })];
+test("rounds below 8 answered do not count; 8 does", () => {
+  const rounds = [makeRound({ asked: 5 }), makeRound({ asked: 7 }), makeRound({ asked: 3 })];
+  assert.strictEqual(app.computeGate("add", "intermediate", rounds, []).window.length, 0);
+  assert.strictEqual(app.SETTINGS.gate.minAnswered, 8);
+  assert.strictEqual(app.getQualifyingRounds([mr(8, 8)], "add", "intermediate").length, 1);
+});
+
+test("Calibrating when the window holds < 60 answered", () => {
+  const rounds = ordered([mr(10, 10), mr(10, 10), mr(10, 10), mr(10, 10), mr(10, 10)]);
   const gate = app.computeGate("add", "intermediate", rounds, []);
   assert.strictEqual(gate.status, "Calibrating");
+  assert.strictEqual(gate.window.length, 5);
+  assert.strictEqual(gate.windowAnswered, 50);
+});
+
+test("window walks back to >= 60 q, min 3, max 6 rounds, newest first", () => {
+  const r17 = ordered(Array.from({ length: 8 }, () => mr(17, 17)));
+  const w = app.getQualifyingRounds(r17, "add", "intermediate");
+  assert.strictEqual(w.length, 4);
+  assert.strictEqual(w[0], r17[0]);
+  assert.strictEqual(app.getQualifyingRounds(ordered([mr(80, 80), mr(80, 80), mr(80, 80), mr(80, 80)]), "add", "intermediate").length, 3);
+  assert.strictEqual(app.getQualifyingRounds(ordered(Array.from({ length: 9 }, () => mr(9, 9))), "add", "intermediate").length, 6);
+});
+
+test("drill, legacy, and lab rounds never enter the window", () => {
+  const rounds = ordered([mr(20, 0, { drill: true }), mr(20, 0, { legacy: true }), mr(20, 0, { sublab: true }),
+    mr(20, 20), mr(20, 20), mr(20, 20)]);
+  const gate = app.computeGate("add", "intermediate", rounds, []);
+  assert.strictEqual(gate.status, "Advance");
+  assert.strictEqual(gate.pooledAccuracy, 100);
 });
 
 test("SPEED_CEILING_MULT is 1.5; speed targets unchanged", () => {
@@ -297,13 +333,9 @@ test("SPEED_CEILING_MULT is 1.5; speed targets unchanged", () => {
   assert.strictEqual(app.speedCeilingMs("add", "intermediate"), 6750);
 });
 
-test("Advance: every round >=95% and window avg latency <= target x 1.5", () => {
-  // add intermediate target 4500ms (goal), ceiling 6750ms; avg 6000ms is over goal but under ceiling
-  const rounds = [
-    makeRound({ asked: 20, correct: 20, accuracy: 100, avg_time_ms: 6000 }),
-    makeRound({ asked: 20, correct: 19, accuracy: 95, avg_time_ms: 6000 }),
-    makeRound({ asked: 20, correct: 19, accuracy: 95, avg_time_ms: 6000 })
-  ];
+test("Advance: pooled >= 95%, no round < 88%, window avg latency <= target x 1.5", () => {
+  // pooled 57/60 = 95%; rounds 100/95/90; avg 6000ms is over goal but under ceiling
+  const rounds = ordered([mr(20, 20, { avg_time_ms: 6000 }), mr(20, 19, { avg_time_ms: 6000 }), mr(20, 18, { avg_time_ms: 6000 })]);
   const gate = app.computeGate("add", "intermediate", rounds, []);
   assert.strictEqual(gate.status, "Advance");
   assert.strictEqual(gate.avgLatency, 6000);
@@ -318,82 +350,42 @@ test("Hold with speed reason when accuracy passes but latency is over the ceilin
   const rounds = [makeRound({ avg_time_ms: 7000 }), makeRound({ avg_time_ms: 7000 }), makeRound({ avg_time_ms: 7000 })];
   const gate = app.computeGate("add", "intermediate", rounds, []);
   assert.strictEqual(gate.status, "Hold");
-  assert.strictEqual(gate.reason, "Accuracy passing; speed above ceiling.");
+  assert.strictEqual(gate.reason, "Accuracy passing; speed above ceiling");
 });
 
-test("Hold when one round is 90% even though pooled >= 95%", () => {
-  // pooled = (40 + 40 + 18) / 100 = 98%; last round 90% (no longer enough)
-  const rounds = [
-    makeRound({ asked: 40, correct: 40, accuracy: 100 }),
-    makeRound({ asked: 40, correct: 40, accuracy: 100 }),
-    makeRound({ asked: 20, correct: 18, accuracy: 90 })
-  ];
-  const gate = app.computeGate("add", "intermediate", rounds, []);
+test("Hold: pooled 93.3% -> 'need 95%'", () => {
+  const gate = app.computeGate("add", "intermediate", ordered([mr(20, 19), mr(20, 19), mr(20, 18)]), []);
+  assert.strictEqual(gate.status, "Hold");
+  assert.strictEqual(gate.reason, "Pooled 93.3%; need 95%");
+});
+
+test("Hold: pooled 96% with a round at 85% -> 'one round below 88%'", () => {
+  const gate = app.computeGate("add", "intermediate", ordered([mr(40, 40), mr(40, 39), mr(20, 17)]), []);
+  assert.strictEqual(gate.status, "Hold");
+  assert.strictEqual(gate.reason, "Pooled 96%; one round below 88%");
+});
+
+test("Drill: pooled < 90%", () => {
+  const gate = app.computeGate("add", "intermediate", ordered([mr(40, 36), mr(40, 35), mr(20, 18)]), []);
+  assert.strictEqual(gate.status, "Drill");
+  assert.strictEqual(gate.reason, "Pooled 89%; below 90%");
+});
+
+test("Drill: a single window round < 75% even with pooled >= 95%, checked before Advance", () => {
+  const gate = app.computeGate("add", "intermediate", ordered([mr(100, 100), mr(100, 100), mr(10, 7)]), []);
   assert.ok(gate.pooledAccuracy >= 95);
-  assert.strictEqual(gate.status, "Hold");
-  assert.notStrictEqual(gate.reason, "Accuracy passing; speed above ceiling.");
-});
-
-test("Hold when pooled accuracy < 95% even though each round >= 90%", () => {
-  // pooled = (19 + 19 + 18) / 60 = 93.3%
-  const rounds = [
-    makeRound({ asked: 20, correct: 19, accuracy: 95 }),
-    makeRound({ asked: 20, correct: 19, accuracy: 95 }),
-    makeRound({ asked: 20, correct: 18, accuracy: 90 })
-  ];
-  const gate = app.computeGate("add", "intermediate", rounds, []);
-  assert.strictEqual(gate.status, "Hold");
-});
-
-test("Hold when pooled >= 95% but one round < 90%", () => {
-  // pooled = (40 + 40 + 17) / 100 = 97%; last round 85% (not Drill, but below 90%)
-  const rounds = [
-    makeRound({ asked: 40, correct: 40, accuracy: 100 }),
-    makeRound({ asked: 40, correct: 40, accuracy: 100 }),
-    makeRound({ asked: 20, correct: 17, accuracy: 85 })
-  ];
-  const gate = app.computeGate("add", "intermediate", rounds, []);
-  assert.ok(gate.pooledAccuracy >= 95);
-  assert.strictEqual(gate.status, "Hold");
-});
-
-test("Drill still checked before Advance", () => {
-  const rounds = [
-    makeRound({ asked: 100, correct: 100, accuracy: 100 }),
-    makeRound({ asked: 100, correct: 100, accuracy: 100 }),
-    makeRound({ asked: 10, correct: 8, accuracy: 80 })
-  ];
-  const gate = app.computeGate("add", "intermediate", rounds, []);
   assert.strictEqual(gate.status, "Drill");
 });
 
-test("Drill when any round below 85% accuracy", () => {
-  const rounds = [
-    makeRound({ accuracy: 80 }),
-    makeRound({ accuracy: 96 }),
-    makeRound({ accuracy: 97 })
-  ];
-  const gate = app.computeGate("add", "intermediate", rounds, []);
-  assert.strictEqual(gate.status, "Drill");
-});
-
-test("Drill when a tag has >=3 attempts and miss rate >=15%", () => {
-  const rounds = [
-    makeRound({ round_id: "rA", accuracy: 90 }),
-    makeRound({ round_id: "rB", accuracy: 90 }),
-    makeRound({ round_id: "rC", accuracy: 90 })
-  ];
-  const questions = [];
-  ["rA", "rB", "rC"].forEach((rid) => {
-    for (let i = 0; i < 3; i++) {
-      questions.push({
-        round_id: rid, mode: "add", difficulty: "intermediate",
-        correct: i !== 0, skipped: false, latency_ms: 1000, tags: ["carry:1"]
-      });
-    }
-  });
-  const gate = app.computeGate("add", "intermediate", rounds, questions);
-  assert.strictEqual(gate.status, "Drill");
+test("Drill: a tag with >= 8 attempts and miss rate >= 20%; 7 attempts not enough", () => {
+  const rounds = ordered([mr(20, 19, { round_id: "rA" }), mr(20, 19, { round_id: "rB" }), mr(20, 19, { round_id: "rC" })]);
+  const qs = (n, misses) => Array.from({ length: n }, (_, i) => ({ round_id: ["rA", "rB", "rC"][i % 3], mode: "div",
+    difficulty: "intermediate", correct: i >= misses, skipped: false, latency_ms: 1000, tags: ["div7"] }));
+  const g8 = app.computeGate("add", "intermediate", rounds, qs(10, 2));
+  assert.strictEqual(g8.status, "Drill");
+  assert.deepStrictEqual(Array.from(g8.drillTags, (t) => t.tag), ["div7"]);
+  assert.notStrictEqual(app.computeGate("add", "intermediate", rounds, qs(7, 2)).status, "Drill");
+  assert.notStrictEqual(app.computeGate("add", "intermediate", rounds, qs(10, 1)).status, "Drill");
 });
 
 test("slow tag (avg latency >= 1.5x target) is speed focus, not Drill", () => {
@@ -426,16 +418,6 @@ test("speed focus needs >= 3 attempts", () => {
     round_id: rid, correct: true, skipped: false, latency_ms: 9000, tags: ["carry:1"]
   }));
   assert.strictEqual(app.computeGate("add", "intermediate", rounds, questions).speedFocus.length, 0);
-});
-
-test("Hold when accuracy/speed don't clear Advance but nothing triggers Drill", () => {
-  const rounds = [
-    makeRound({ accuracy: 90, avg_time_ms: 5000 }),
-    makeRound({ accuracy: 90, avg_time_ms: 5000 }),
-    makeRound({ accuracy: 90, avg_time_ms: 5000 })
-  ];
-  const gate = app.computeGate("add", "intermediate", rounds, []);
-  assert.strictEqual(gate.status, "Hold");
 });
 
 test("skipped questions excluded from tag stats", () => {
@@ -475,68 +457,65 @@ test("Drill status unlocks nothing; Advance sets sticky unlock flag", () => {
   assert.strictEqual(app.currentLevel("div", unlocked), "advanced");
 });
 
-console.log("Drill weighting");
+console.log("Drill tag selection");
 
 function hq(question, correct, latency, extra) {
   return Object.assign({ mode: "add", difficulty: "intermediate", question: question + " = ?", correct, skipped: false, latency_ms: latency }, extra || {});
 }
 
-test("drill weight = max(missRate/0.05, median latency/target); <3 attempts -> 1", () => {
+// 10 rounds of 20 q: carry:tens (52 + 61) 40 tries, carry:none (12 + 13) 160 tries.
+function drillHistory(tensMisses, noneMisses) {
+  const rounds = ordered(Array.from({ length: 10 }, (_, i) => mr(20, 20, { round_id: "h" + i, drill: i % 2 === 0 })));
   const qs = [];
-  // carry:tens (52 + 61): 4 attempts, 1 miss -> 0.25/0.05 = 5
-  for (let i = 0; i < 4; i++) qs.push(hq("52 + 61", i !== 0, 1000));
-  // carry:ones (15 + 18): 3 correct, median 9000ms -> 9000/4500 = 2
-  qs.push(hq("15 + 18", true, 9000), hq("15 + 18", true, 9000), hq("15 + 18", true, 1000));
-  // carry:none (12 + 13): 2 attempts only -> default 1
-  qs.push(hq("12 + 13", false, 1000), hq("12 + 13", false, 1000));
-  const w = {};
-  app.drillTagWeights("add", "intermediate", qs, ["carry:none", "carry:ones", "carry:tens", "carry:ones+tens"])
-    .forEach((x) => { w[x.tag] = x.weight; });
-  assert.strictEqual(w["carry:tens"], 5);
-  assert.strictEqual(w["carry:ones"], 2);
-  assert.strictEqual(w["carry:none"], 1);
-  assert.strictEqual(w["carry:ones+tens"], 1);
+  rounds.forEach((r, i) => {
+    for (let k = 0; k < 4; k++) qs.push(hq("52 + 61", !(i * 4 + k < tensMisses), 1000, { round_id: r.round_id }));
+    for (let k = 0; k < 16; k++) qs.push(hq("12 + 13", !(i * 16 + k < noneMisses), 1000, { round_id: r.round_id }));
+  });
+  return { rounds, qs };
+}
+
+test("weak tag: >= 15 attempts, miss rate >= 10%, and >= 1.5x overall miss rate", () => {
+  const h = drillHistory(8, 0); // tens 20% vs overall 4%
+  assert.deepStrictEqual(Array.from(app.drillWeakTags(h.rounds, h.qs, "add", "intermediate")), ["carry:tens"]);
+  const lowAbs = drillHistory(3, 0); // tens 7.5%: below 10%
+  assert.strictEqual(app.drillWeakTags(lowAbs.rounds, lowAbs.qs, "add", "intermediate").length, 0);
+  const flat = drillHistory(6, 24); // tens 15%, none 15%, overall 15%: not 1.5x
+  assert.strictEqual(app.drillWeakTags(flat.rounds, flat.qs, "add", "intermediate").length, 0);
 });
 
-test("drill weights ignore legacy, skipped, other modes, and only use last 200", () => {
-  const qs = [];
-  for (let i = 0; i < 5; i++) qs.push(hq("52 + 61", false, 1000, { legacy: true }));
-  for (let i = 0; i < 5; i++) qs.push(hq("52 + 61", false, 1000, { skipped: true }));
-  for (let i = 0; i < 5; i++) qs.push(hq("52 + 61", false, 1000, { difficulty: "advanced" }));
-  for (let i = 0; i < 5; i++) qs.push(hq("52 + 61", false, 1000)); // pushed out by the 200 below
-  for (let i = 0; i < 200; i++) qs.push(hq("12 + 13", true, 900));
-  const res = app.drillTagWeights("add", "intermediate", qs, ["carry:tens", "carry:none"]);
-  const tens = res.find((x) => x.tag === "carry:tens");
-  assert.strictEqual(tens.attempts, 0);
-  assert.strictEqual(tens.weight, 1);
-  assert.strictEqual(res.find((x) => x.tag === "carry:none").weight, 0.2);
+test("weak tags need >= 15 attempts", () => {
+  const h = drillHistory(8, 0);
+  const few = h.qs.filter((q) => q.question !== "52 + 61 = ?" || Number(q.round_id.slice(1)) < 3).slice(0);
+  // 12 carry:tens attempts left, 8 misses
+  assert.strictEqual(app.drillWeakTags(h.rounds, few, "add", "intermediate").length, 0);
 });
 
-test("tag universe for add intermediate has the 4 reachable carry tags", () => {
-  assert.deepStrictEqual(Array.from(app.tagUniverse("add", "intermediate")),
-    ["carry:none", "carry:ones", "carry:ones+tens", "carry:tens"]);
+test("drill history uses last 10 counted + drill rounds, no legacy or labs", () => {
+  const h = drillHistory(0, 0);
+  const old = ordered(Array.from({ length: 11 }, (_, i) => mr(20, 0, { round_id: "o" + i }))).slice(10);
+  old[0].timestamp = "2020-01-01T00:00:00.000Z";
+  const extra = [mr(20, 0, { round_id: "L", legacy: true }), mr(20, 0, { round_id: "S", sublab: true })];
+  const bad = ["o10", "L", "S"].flatMap((rid) => Array.from({ length: 20 }, () => hq("52 + 61", false, 1000, { round_id: rid })));
+  const rounds = h.rounds.concat(old, extra);
+  assert.strictEqual(app.drillHistoryRounds(rounds, "add", "intermediate").length, 10);
+  assert.strictEqual(app.drillWeakTags(rounds, h.qs.concat(bad), "add", "intermediate").length, 0);
 });
 
-test("drill targets accuracy-weak tags first, speed-focus tags only when none", () => {
-  const qs = [];
-  // carry:tens: 4 attempts, 1 miss (25%) -> accuracy-weak
-  for (let i = 0; i < 4; i++) qs.push(hq("52 + 61", i !== 0, 1000));
-  // carry:ones: 3 correct, avg 9000ms >= 6750 -> speed focus
-  for (let i = 0; i < 3; i++) qs.push(hq("15 + 18", true, 9000));
-  const universe = ["carry:none", "carry:ones", "carry:tens"];
-  const w = app.drillTagWeights("add", "intermediate", qs, universe);
-  assert.deepStrictEqual(Array.from(app.drillTargetPool(w), (x) => x.tag), ["carry:tens"]);
-  const noWeak = app.drillTagWeights("add", "intermediate", qs.slice(4), universe);
-  assert.deepStrictEqual(Array.from(app.drillTargetPool(noWeak), (x) => x.tag), ["carry:ones"]);
-  const neither = app.drillTagWeights("add", "intermediate", [], universe);
-  assert.strictEqual(app.drillTargetPool(neither).length, 3);
+test("drill targets fall back to the gate's Drill tags, else the normal mix", () => {
+  const gate = { drillTags: [{ tag: "carry:ones" }] };
+  assert.deepStrictEqual(Array.from(app.drillTargetTags([], [], "add", "intermediate", gate)), ["carry:ones"]);
+  assert.strictEqual(app.drillTargetTags([], [], "add", "intermediate", { drillTags: [] }).length, 0);
+  const h = drillHistory(8, 0);
+  assert.deepStrictEqual(Array.from(app.drillTargetTags(h.rounds, h.qs, "add", "intermediate", gate)), ["carry:tens"]);
 });
 
-test("pickWeightedTag follows weights", () => {
-  const counts = { a: 0, b: 0 };
-  for (let i = 0; i < 4000; i++) counts[app.pickWeightedTag([{ tag: "a", weight: 3 }, { tag: "b", weight: 1 }])]++;
-  const ratio = counts.a / 4000;
-  assert.ok(ratio > 0.70 && ratio < 0.80, "ratio " + ratio);
+test("60% of drill slots are targeted (3 of every 5)", () => {
+  let n = 0;
+  for (let i = 0; i < 100; i++) if (app.isTargetedDrillSlot(i)) n++;
+  assert.strictEqual(n, 60);
+  let five = 0;
+  for (let i = 0; i < 5; i++) if (app.isTargetedDrillSlot(i)) five++;
+  assert.strictEqual(five, 3);
 });
 
 test("generateUnique with target tag returns a matching question", () => {

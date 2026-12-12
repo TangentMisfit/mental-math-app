@@ -60,7 +60,8 @@ Match the Python file unless noted. Inclusive ranges, operands drawn independent
 - No repeated question text within a round.
 
 ## Rounds
-- 300 seconds, visible countdown, ends at 0 even mid-question.
+- Round length is ROUND_SECONDS (`getRoundSeconds()`): 120, 180, or 300 s, chosen in Settings as "Round length" and stored in `mma_round_seconds` (the spec named `mm_round_seconds`; the `mma_` prefix rule wins). Default 180. Before v1.7.0 the length was a fixed 300 s and nothing was stored, so a missing or invalid stored value means 180; once the user picks a value in Settings it is kept. Normal, drill, and lab rounds all use it; `round_seconds` in the round log records the value used. Legacy import still falls back to 300 when a row has no round_seconds.
+- Visible countdown, ends at 0 even mid-question.
 - Skip: logged with `skipped=true`; excluded from asked, correct, and latency. Does not end the round.
 - Empty submit does nothing.
 - Answered lock: once a question's final answer is accepted, every further submit, skip, and keypad press is ignored until the next question is displayed; Submit, Skip, and the scaffold Steps button are disabled during the feedback pause. Applies to normal, drill, and all Sub Lab rounds, including scaffold single-input and stepped questions (stepped step 1 clears the input and moves to step 2; the lock applies at step 2). A round ending during the pause never logs the question again, and a pending feedback timer never advances a different round.
@@ -78,7 +79,7 @@ Match the Python file unless noted. Inclusive ranges, operands drawn independent
 - `sublab`: true for Sub Lab rounds/questions. Missing on older rows; exported as `false`.
 - `step1_answer`, `step1_expected`, `step2_answer`: Sub Lab scaffold questions only; blank otherwise. Single-input scaffold questions fill only `step1_expected`.
 - `stepped`: scaffold questions only; true when the Steps button was used for that question. Blank for non-scaffold rows and rows logged before this column existed.
-- `error_type` (diagnostic, all modes and labs): computed from each logged row on read, never stored, so it covers all history with no migration. diff = `user_answer - correct_answer`; `slip_ones` if 1 <= |diff| <= 9; `slip_tens` if |diff| is a multiple of 10 in 10-90; `slip_hundreds` if |diff| is a multiple of 100 in 100-900; `other` otherwise (including non-numeric answers); blank for correct or skipped rows. It is NOT a tag: never used by gates, weakest tags, speed focus, or drill weighting.
+- `error_type` (diagnostic, all modes and labs): computed from each logged row on read, never stored, so it covers all history with no migration. diff = `user_answer - correct_answer`; `slip_ones` if 1 <= |diff| <= 9; `slip_tens` if |diff| is a multiple of 10 in 10-90; `slip_hundreds` if |diff| is a multiple of 100 in 100-900; `other` otherwise (including non-numeric answers); blank for correct or skipped rows. It is NOT a tag: never used by gates, weakest tags, speed focus, or drill tag selection.
   - Results screen (normal, drill, and lab rounds): with >= 2 misses, shows "Most misses: <type> (n of m)". Ties go to the first of slip_ones, slip_tens, slip_hundreds, other.
   - Mode card: "Miss types" breakdown over the gate window rounds plus non-legacy drill rounds of the same mode+difficulty logged at or after the oldest window round (hidden when the window is empty).
 - New columns are always appended at the end of the CSV so older column positions never move.
@@ -87,28 +88,36 @@ Match the Python file unless noted. Inclusive ranges, operands drawn independent
 Positional carry/borrow: list the columns that produce a carry (add) or need a borrow (sub), lowest first, joined with `+`, using `ones`, `tens`, `hundreds` (`thousands`, `tenthousands` for mul). None = `carry:none` / `borrow:none`. Work column by column including the incoming carry/borrow; a chained carry counts in the column where it happens.
 - add: e.g. 174+463 → `carry:tens`; 938+698 → `carry:ones+tens+hundreds`; 757+151 → `carry:tens`; 95+5 → `carry:ones+tens`; 12+13 → `carry:none`
 - sub: e.g. 32-15 → `borrow:ones`; 512-371 → `borrow:tens`; 300-199 → `borrow:ones+tens`; 8-3 → `borrow:none`
-- sub borrow count: every sub question also gets `borrow0`, `borrow1`, `borrow2`, or `borrow3+` = number of column borrows in standard right-to-left subtraction (same columns as the positional tag). e.g. 742-386 → `borrow2`; 865-123 → `borrow0`; 702-358 → `borrow2`; 540-217 → `borrow1`. Participates in gates, weakest tags, and drill weights like any tag (same >= 3 attempt minimum). `borrow3+` is unreachable with current generators.
+- sub borrow count: every sub question also gets `borrow0`, `borrow1`, `borrow2`, or `borrow3+` = number of column borrows in standard right-to-left subtraction (same columns as the positional tag). e.g. 742-386 → `borrow2`; 865-123 → `borrow0`; 702-358 → `borrow2`; 540-217 → `borrow1`. Participates in gates (Drill tag rule: >= 8 attempts), weakest tags (>= 3 attempts), and drill tag selection (>= 15 attempts) like any tag. `borrow3+` is unreachable with current generators.
 - mul: `x<d>` when one operand is single-digit (e.g. `x7`), plus a positional `carry:` tag over absolute answer columns where a carry happens in any partial product or in summing them (multi-digit operand is the multiplicand). e.g. 87×6 → `x6`, `carry:ones+tens`; 23×45 → `carry:ones+tens+hundreds`
 - div: `div<divisor>` (e.g. `div7`)
 - Reachable tags: add intermediate `carry:none|ones|tens|ones+tens`; add advanced all 8 combos of ones/tens/hundreds plus none; sub intermediate `borrow:none|ones|ones+tens` (the last only with 100 as minuend), and `borrow0|1|2` likewise; sub advanced `borrow0|1|2`.
-- History: wherever tag stats are computed (gates, weakest tags, drill weights), add/sub/mul tags are recomputed from the question text, not read from the stored `tags`. Stored rows are never rewritten.
+- History: wherever tag stats are computed (gates, weakest tags, drill tag selection), add/sub/mul tags are recomputed from the question text, not read from the stored `tags`. Stored rows are never rewritten.
 
-## Gates (per mode + difficulty)
-Window: last 3 rounds with `drill=false`, `legacy=false`, and >= 10 answered.
+## Gates (per mode + difficulty, pooled)
+**Counted round**: `drill=false`, `legacy=false`, not a lab round, and >= 8 answered.
+
+**Window** (`buildWindow`): walk back through counted rounds for the mode+difficulty, newest first, adding rounds until the window holds >= 60 answered questions. Minimum 3 rounds, maximum 6.
 
 Accuracy is the primary gate. Speed is a loose ceiling on Advance plus a non-blocking signal.
 
-`SPEED_CEILING_MULT = 1.5` (in `SETTINGS`). Advance ceiling = speed target × `SPEED_CEILING_MULT`.
+`SPEED_CEILING_MULT = 1.5` (in `SETTINGS`). Advance ceiling = speed target × `SPEED_CEILING_MULT`. Thresholds live in `SETTINGS.gate`.
 
 Evaluate in this order; first match wins:
-1. **Calibrating**: fewer than 3 qualifying rounds. Display "Calibrating (n/3)".
-2. **Drill** (accuracy-only): any window round < 85% accuracy, OR any tag with >= 3 attempts in the window having miss rate >= 15%. Latency never triggers Drill.
-3. **Advance**: every one of the 3 window rounds >= 95% accuracy AND window avg latency (weighted by answered per round) <= speed target × `SPEED_CEILING_MULT`. Unlocks the next difficulty.
-4. **Hold**: everything else. If accuracy passes Advance but latency is over the ceiling, the reason reads "Accuracy passing; speed above ceiling."
+1. **Calibrating**: fewer than 3 counted rounds OR window total answered < 60. Display "Calibrating (n/3, q/60 q)".
+2. **Drill** (accuracy only, checked before Advance), any of:
+   a. pooled window accuracy (total correct / total answered) < 90%
+   b. any single window round < 75%
+   c. any tag in the window with >= 8 attempts and miss rate >= 20% (these are the gate's `drillTags`)
+   Latency never triggers Drill.
+3. **Advance**, all of: pooled window accuracy >= 95%; no single window round < 88%; window avg latency (weighted by questions answered) <= speed target × `SPEED_CEILING_MULT`. Unlocks the next difficulty.
+4. **Hold**: everything else. Reason shows pooled accuracy and the first blocker: "Pooled 93.4%; need 95%", "Pooled 96%; one round below 88%", or "Accuracy passing; speed above ceiling". Drill reasons: "Pooled 89%; below 90%", "Pooled X%; a round below 75%", "Tag <tag>: X% miss over n tries".
 
-**Speed focus** (non-blocking signal): any tag with >= 3 attempts in the window and avg latency >= 1.5× speed target. Shown on the dashboard card and on a separate "Speed focus" line in Today's plan. Never changes gate status.
+Round accuracy is computed from `correct / asked`.
 
-Speed targets are goals, not gates. Displayed as avg vs goal plus the advance ceiling, e.g. "4.9s / goal 4.5s · ceiling 6.8s". Pooled window accuracy is still displayed but no longer gates.
+**Speed focus** (non-blocking signal): any tag with >= 3 attempts in the same window and avg latency >= 1.5× speed target. Shown on the dashboard card and on a separate "Speed focus" line in Today's plan. Never changes gate status.
+
+Speed targets are goals, not gates. Displayed as avg vs goal plus the advance ceiling, e.g. "4.9s / goal 4.5s · ceiling 6.8s".
 
 Speed targets (ms):
 
@@ -119,32 +128,42 @@ Speed targets (ms):
 | mul | 3000 | 5000 | 15000 |
 | div | 3000 | 5000 | 7000 |
 
-Weakest tags: rank by miss rate, tiebreak by avg latency, minimum 3 attempts.
+Weakest tags (dashboard): rank by miss rate, tiebreak by avg latency, minimum 3 attempts, over the window.
 
 ## Features
-- **Home dashboard**: one card per mode showing level, gate status (with Drill/Hold reason), a "Stalled" badge when the stall rule below holds, pooled window accuracy, avg time vs goal and ceiling, top 2 weakest tags, speed-focus tags.
+- **Home dashboard**: one card per mode showing level, gate status (with Drill/Hold reason), a "Stalled" badge when the stall rule below holds, pooled window accuracy with the window question count (e.g. "92.5% over 74 q"), avg time vs goal and ceiling, top 2 weakest tags, speed-focus tags.
+- **Settings** (home card): "Round length" 2 / 3 / 5 min (see ROUND_SECONDS).
 - **Today's plan** (`buildPlan`; tunables in `SETTINGS.plan`): max 4 rounds, at most 1 per v1 mode, each mode at its current difficulty. "Practice rounds" = non-legacy, non-lab rounds (drill + non-drill) at that mode+difficulty. Priority order:
   1. **Start**: modes whose current difficulty has 0 practice rounds. Label "Start".
-  2. **Calibrating**: modes in Calibrating (n/3).
+  2. **Calibrating**: modes in Calibrating.
   3. **Everything else**, sorted by pooled window accuracy, lowest first. Drill-status modes get a weak-spot (drill) round; others a normal round labeled with their gate status.
-  - **Stall cap**: a mode+difficulty is stalled when it has >= 10 practice rounds, the mean accuracy of its last 5 practice rounds is not at least 2.0 points above the mean of the 5 before those, and its gate is not Advance. A stalled mode gets at most 1 round, labeled "Maintenance (stalled)", always a normal (non-drill) round, keeping its place in the order above. Its mode card shows "Stalled".
-  - **Optional lab items** after the rounds: for each planned mode with a lab (`SETTINGS.plan.labs`: sub -> Sub Lab, mul -> Mul Lab) whose pooled window accuracy is below 90%, an "Optional: <lab>" item that opens the lab screen. Not counted toward the 4.
+  - **Stall cap**: a mode+difficulty is stalled when it has >= 10 counted rounds, the pooled (question-weighted) accuracy of its last 5 counted rounds is not at least 2.0 points above the pooled accuracy of the 5 before those, and its gate is not Advance. A stalled mode gets at most 1 round, labeled "Maintenance (stalled)", always a normal (non-drill) round, keeping its place in the order above. Its mode card shows "Stalled".
+  - **Optional lab items** after the rounds: for each planned mode with a lab (`SETTINGS.plan.labs`: sub -> Sub Lab, mul -> Mul Lab) whose pooled window accuracy is below 90%, an optional item. Not counted toward the 4.
+    - Sub Lab: "Optional: Sub Lab", opens the lab screen.
+    - Mul Lab (`mulLabPlanStage`): "Optional: Mul Lab › Combine" when add advanced or mul intermediate is not at Advance, unless the pooled accuracy of the last 3 Mul Lab Facts rounds is < 95% (then "› Facts"). Both at Advance -> Facts. No Facts rounds yet counts as not below 95%. The Go button starts that stage directly.
   - Speed-focus tags are listed on a separate "Speed focus" line, not as plan items.
-- **Weak-spot round** (modes in Drill), logged `drill=true`:
-  - 20% of questions: plain random from the normal generator.
-  - 80%: pick a target tag by weighted sampling from a priority pool, then rejection-sample the normal generator until the question has that tag (cap 200 tries, then any unseen problem).
-  - Candidate tags: every tag the current generator can produce for the mode+difficulty.
-  - Weight per tag = `max(miss_rate / 0.05, median_latency / speed_target)`, from the last 200 answered (non-skipped), non-legacy questions for that mode+difficulty (drill rows included). Tags with < 3 attempts get weight 1.
-  - Priority pool (same history): accuracy-weak tags (>= 3 attempts, miss rate >= 15%) first. Only if none, speed-focus tags (>= 3 attempts, avg latency >= 1.5× speed target). If neither, all candidate tags.
-- **End-of-round summary**: asked, correct, accuracy, avg time, speed vs goal and ceiling, gate status before and after (with pooled accuracy and reason), every miss, 3 slowest correct answers.
+- **Weak-spot round** (modes in Drill), logged `drill=true`. Drill tag selection (`SETTINGS.drill`):
+  - History: the last 10 rounds of the same mode+difficulty that are counted rounds or drill rounds (no legacy, no labs), and their answered (non-skipped) questions.
+  - Weak tag: >= 15 attempts, miss rate >= 10%, and miss rate >= 1.5× the overall miss rate across those 10 rounds. Ordered by miss rate, worst first.
+  - If no tag is weak, fall back to the tags that triggered gate rule 2c; if none, the round is the normal generator mix.
+  - 60% of questions (exactly 3 of every 5 slots) target a weak tag, round-robin across the weak tags: rejection-sample the normal generator until the question has that tag (cap 200 tries, then any unseen problem). The other 40% come from the normal generator.
+- **End-of-round summary**: asked, correct, accuracy, avg time, speed vs goal and ceiling, gate status before and after (with pooled accuracy, window question count, and reason), every miss, 3 slowest correct answers.
+- **Miss review** (all modes, drill, and labs): each missed question shows the question, your answer, the correct answer, and a breakdown line (`missBreakdown`, display only, parsed from the question text; no data or CSV changes):
+  - add: column partials, e.g. "437 + 386: 700 + 110 + 13 = 823" (zero partials dropped).
+  - sub: two steps, e.g. "854 - 566: 854 - 500 = 354, 354 - 66 = 288" (take off the leading place of the subtrahend, then the rest).
+  - mul: tens partial + ones partial, e.g. "68 × 6: 360 + 48 = 408"; with a 2-digit second factor the split is on that factor ("47 × 36: 1410 + 282 = 1692").
+  - div: check, e.g. "444 ÷ 12: 37 × 12 = 444".
+  - Mul Lab combine: column view, e.g. "360 + 48: 60 + 48 = 108, so 300 + 108 = 408".
+  - Other labs (Sub Lab, Mul Lab facts): no breakdown line; the correct answer only.
+- **Self-test**: open the app with `?selftest=1`; `runSelfTest()` logs results to the console. Synthetic data only, never touches stored data. Checks window building (17-q rounds stop at >= 60 q; min 3, max 6 rounds), gate outcomes (pooled 92.5% -> not Advance; pooled 96% with a round at 85% -> Hold; pooled 89% -> Drill), and 500 Combine samples. `tests/selftest.js` runs it under node.
 - Dark mode via `prefers-color-scheme`.
 
 ## Sub Lab (v1.x)
 Practice-only subtraction sub-skill drills, opened from the Sub Lab button on the Subtraction card. Purpose: reduce working-memory load in 3-digit subtraction by drilling rounding the subtrahend and adjusting.
 
 - Logged to the normal round and question logs with mode `sublab`, difficulty = drill id, `sublab=true`, `drill=false`. Full per-question data, so it appears in CSV export.
-- **Excluded from every gate window and from Today's plan rules** (never a plan round, never counted as a practice round), like legacy rows. The plan may only suggest opening the lab as an optional item: `getQualifyingRounds` rejects `sublab` rows and any lab mode (`isLabMode`), and mode `sublab` is not in `SETTINGS.modes`, so no gate, unlock, dashboard card, or plan round is ever computed for it. `practiceRounds` (plan Start/stall counts) and drill weights also skip `sublab` and lab-mode rows.
-- Same 300 s round, timer, skip, and empty-submit behavior as normal rounds. No repeated question text within a round.
+- **Excluded from every gate window and from Today's plan rules** (never a plan round, never counted as a practice round), like legacy rows. The plan may only suggest opening the lab as an optional item: `getQualifyingRounds` rejects `sublab` rows and any lab mode (`isLabMode`), and mode `sublab` is not in `SETTINGS.modes`, so no gate, unlock, dashboard card, or plan round is ever computed for it. `practiceRounds` (plan Start counts), `countedRounds` (stall), and drill tag selection (`drillHistoryRounds`) also skip `sublab` and lab-mode rows.
+- Same round length (ROUND_SECONDS), timer, skip, and empty-submit behavior as normal rounds. No repeated question text within a round.
 - Sub Lab screen (the shared lab screen, `view-lab`): one card per drill with last round's accuracy and avg latency, plus the flash duration setting.
 - Results: asked, correct, accuracy, avg latency vs the display-only speed reference, worst tag by miss rate (min 3 attempts), misses, 3 slowest. No gate status.
 - Speed references are display only, never used by a gate.
@@ -169,17 +188,20 @@ Scaffold rounding rule: r = next hundred above b if (r - b) <= 30, else r = next
 - Speed reference keys: `all`, a tag, or `!tag` (answers without that tag). Display only.
 
 ## Mul Lab (v1.x)
-Practice-only multiplication facts drill, opened from the Mul Lab button on the Multiplication card (and offered as an optional Today's plan item when mul's window accuracy is below 90%). Purpose: fix x6-x9 and tens-fact misses (e.g. 60 × 7 answered 560).
+Practice-only multiplication drills, opened from the Mul Lab button on the Multiplication card (and offered as an optional Today's plan item when mul's window accuracy is below 90%; see Today's plan for which stage). Stages (the lab screen's stage picker): **Facts** and **Combine**.
 
-- Logged to the normal round and question logs with mode `mullab`, difficulty `facts`, `sublab=false`, `drill=false`.
-- **Excluded from every gate window and from Today's plan rules**, like Sub Lab: `getQualifyingRounds` and `practiceRounds` reject lab modes via `isLabMode`; `drillTagWeights` skips lab rows; `mullab` is not in `SETTINGS.modes`, so `computeGate`, `refreshUnlocks`, `renderDashboard`, and `buildPlan` never evaluate it; `startRound`/`endRound` compute no gate for lab rounds.
-- Same 300 s round, timer, skip, empty-submit, and answered-lock behavior as normal rounds. Unique question text within a round until the ~80 distinct facts run out; after that the existing `generateUnique` fallback allows a repeat.
-- Generator (`SETTINGS.mulLab.facts`), 50/50:
+- Logged to the normal round and question logs with mode `mullab`, difficulty = stage id (`facts` or `combine`), `sublab=false`, `drill=false`.
+- **Excluded from every gate window and from Today's plan rules**, like Sub Lab: `getQualifyingRounds` and `practiceRounds` reject lab modes via `isLabMode`; `drillHistoryRounds` skips lab rows; `mullab` is not in `SETTINGS.modes`, so `computeGate`, `refreshUnlocks`, `renderDashboard`, and `buildPlan` never evaluate it; `startRound`/`endRound` compute no gate for lab rounds.
+- Same round length (ROUND_SECONDS), timer, skip, empty-submit, and answered-lock behavior as normal rounds. Unique question text within a round until the distinct questions run out (~80 facts); after that the existing `generateUnique` fallback allows a repeat.
+- **Facts** (`SETTINGS.mulLab.facts`). Purpose: fix x6-x9 and tens-fact misses (e.g. 60 × 7 answered 560). Generator, 50/50:
   - Single-digit fact: `a × b`, a 6-9, b 2-9, factors shown in random order.
   - Tens fact: `(a*10) × b`, a 2-9, b 6-9 (e.g. `60 × 7`, `40 × 8`).
 - Tags: `fact_x6`..`fact_x9` by the 6-9 factor (the larger when both are 6-9; for tens facts, b), plus `tensfact` for tens facts.
-- Speed references (display only, never a gate): 2000 ms single-digit facts, 3000 ms tens facts.
-- Results: asked, correct, accuracy, avg latency vs the references, worst tag by miss rate (min 3 attempts), most common error type, misses, 3 slowest. No gate status.
+- Facts speed references (display only, never a gate): 2000 ms single-digit facts, 3000 ms tens facts.
+- **Combine** (`SETTINGS.mulLab.combine`). Purpose: train the step where a mul problem's tens partial and ones partial are added and the sum crosses a hundred (main source of mul intermediate and add advanced misses).
+  - Question `A + B = ?`, A = t·d·10 (t 1-9, d 2-9, e.g. 360, 280, 640), B = o·d (o 2-9, the SAME d, e.g. 48, 28), and (A % 100) + B >= 100; pairs that don't cross 100 are rejected and regenerated. No multiplication shown. d = 2 and d = 5 can never cross, so reachable d is 3, 4, 6-9.
+  - Tag `combine:x<d>` (e.g. `combine:x8`). Speed reference 3000 ms (display only). Excluded from gates like other labs.
+- Results: asked, correct, accuracy, avg latency vs the references, worst tag by miss rate (min 3 attempts), most common error type, misses (with the miss review), 3 slowest. No gate status.
 
 ## Import / export
 - **Import CSV** (legacy `progress.csv`):
@@ -197,3 +219,6 @@ Practice-only multiplication facts drill, opened from the Mul Lab button on the 
 - Empty input ends the round.
 - Timer only checked between questions.
 - `save_meta_event()` is called but undefined.
+
+## Changelog
+- **v1.7.0**: PWA update flow (network-first HTML, update banner, no reload mid-round). Round length setting (120/180/300 s, default 180) used by all rounds and logged in `round_seconds`. Pooled gates: counted rounds need >= 8 answered, window grows to >= 60 questions (3-6 rounds), Drill/Advance on pooled accuracy plus per-round floors (75% / 88%) and a tag rule (>= 8 attempts, >= 20% miss); mode card shows "X% over N q"; stall rule uses question-weighted pooled accuracy of counted rounds. Drill tag selection from the last 10 rounds (weak tag: >= 15 attempts, >= 10% miss, >= 1.5× overall miss rate), 60% targeted round-robin. Mul Lab Combine stage, and the plan's Mul Lab extra picks Combine or Facts. End-of-round miss review with a per-mode breakdown line. `?selftest=1` console self-test. No CSV column changes.

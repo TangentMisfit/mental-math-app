@@ -160,15 +160,16 @@ test("a mullab round at 50% accuracy changes no gate status or plan round", () =
   assert.strictEqual(a.__els["btn-summary-home"].textContent, "Back to Mul Lab");
 });
 
-test("even a lab-mode row with qualifying fields never enters a gate window or drill weights", () => {
+test("even a lab-mode row with qualifying fields never enters a gate window or drill tag selection", () => {
   const row = { timestamp: new Date().toISOString(), mode: "mullab", difficulty: "facts", asked: 50, correct: 10, accuracy: 20,
     avg_time_ms: 9000, round_id: "m1", drill: false, legacy: false };
   assert.strictEqual(app.getQualifyingRounds([row, row, row], "mullab", "facts").length, 0);
+  // lab rows never feed a v1 mode's drill tag selection, even with a matching difficulty
+  const labRound = Object.assign({}, row, { difficulty: "intermediate", round_id: "m2" });
   const qs = [];
-  // lab rows never feed a v1 mode's drill weights, even with a matching difficulty
-  for (let i = 0; i < 5; i++) qs.push({ mode: "mullab", difficulty: "intermediate", question: "60 × 7 = ?", correct: false, skipped: false, latency_ms: 9000, tags: ["x7"] });
-  const w = app.drillTagWeights("mul", "intermediate", qs, ["x7"]);
-  assert.strictEqual(w[0].attempts, 0);
+  for (let i = 0; i < 20; i++) qs.push({ round_id: "m2", mode: "mullab", difficulty: "intermediate", question: "60 × 7 = ?", correct: false, skipped: false, latency_ms: 9000, tags: ["x7"] });
+  assert.strictEqual(app.drillHistoryRounds([labRound], "mul", "intermediate").length, 0);
+  assert.strictEqual(app.drillWeakTags([labRound], qs, "mul", "intermediate").length, 0);
 });
 
 test("Mul Lab is offered as an optional plan item when mul window accuracy < 90%", () => {

@@ -144,7 +144,9 @@
   table.log-table th { color: var(--text-dim); font-weight: 600; }
   .legacy-tag { font-size: 10.5px; color: var(--text-dim); }
 
-  .miss-row { display: flex; justify-content: space-between; font-size: 13px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+  .miss-row { font-size: 13px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+  .miss-row .miss-top { display: flex; justify-content: space-between; gap: 8px; }
+  .miss-row .miss-break { color: var(--text-dim); font-size: 12.5px; margin-top: 2px; font-variant-numeric: tabular-nums; }
   .slowest-row { display: flex; justify-content: space-between; font-size: 13px; padding: 6px 0; border-bottom: 1px solid var(--border); }
 
   #toast {
@@ -187,6 +189,12 @@
       </div>
 
       <div class="card">
+        <h2>Settings</h2>
+        <div class="muted">Round length</div>
+        <div class="btn-row" id="round-length-options" style="margin-top:6px;"></div>
+      </div>
+
+      <div class="card">
         <h2>Import / Export</h2>
         <div class="btn-row">
           <button class="action secondary" id="btn-import">Import CSV</button>
@@ -202,7 +210,7 @@
     <section id="view-round" class="view">
       <div class="timer-wrap">
         <div class="timer-bar-bg"><div class="timer-bar-fg" id="timer-bar"></div></div>
-        <div class="timer-num" id="timer-num">300s</div>
+        <div class="timer-num" id="timer-num"></div>
       </div>
       <div class="question-box">
         <div class="muted" id="round-label">add · intermediate</div>
@@ -294,7 +302,11 @@
    ============================================================ */
 var SETTINGS = {
   appVersion: "v1.7.0",
-  roundSeconds: 300,
+  // Round length (ROUND_SECONDS): chosen in Settings, stored in mma_round_seconds.
+  // Applies to normal, drill, and lab rounds; round_seconds logs the value used.
+  roundSecondsOptions: [120, 180, 300],
+  roundSecondsDefault: 180,
+  legacyRoundSeconds: 300, // fallback for imported Python rows missing round_seconds
   modes: ["add", "sub", "mul", "div"],
   comingSoonModes: ["pct", "scale", "mixed", "ratios"],
   difficulties: ["beginner", "intermediate", "advanced"],
@@ -324,13 +336,21 @@ var SETTINGS = {
   // latency to be <= speed target * SPEED_CEILING_MULT (a loose ceiling).
   SPEED_CEILING_MULT: 1.5,
 
+  // Pooled gates. A counted round is non-drill, non-legacy, non-lab, with
+  // >= minAnswered answered. The window walks back through counted rounds,
+  // newest first, until it holds >= windowMinQuestions answered (min/max rounds).
   gate: {
-    windowSize: 3,
-    minAnswered: 10,
-    drillAccuracyPct: 85,           // any window round below this -> Drill
-    advanceAccuracyPct: 95,         // every window round must reach this to Advance
-    tagMinAttempts: 3,
-    tagMissRatePct: 15,             // tag miss rate at/above this -> Drill
+    minAnswered: 8,
+    windowMinQuestions: 60,
+    windowMinRounds: 3,
+    windowMaxRounds: 6,
+    drillPooledPct: 90,             // pooled window accuracy below this -> Drill
+    drillRoundPct: 75,              // any window round below this -> Drill
+    drillTagMinAttempts: 8,
+    drillTagMissRatePct: 20,        // tag (>= drillTagMinAttempts) miss rate at/above this -> Drill
+    advancePooledPct: 95,           // pooled window accuracy must reach this to Advance
+    advanceRoundPct: 88,            // no window round may be below this to Advance
+    tagMinAttempts: 3,              // weakest tags (dashboard) and speed focus
     speedFocusMult: 1.5             // tag avg latency >= target * this -> speed focus (non-blocking)
   },
 
@@ -341,25 +361,30 @@ var SETTINGS = {
   // Today's plan. See buildPlan for the priority order.
   plan: {
     maxRounds: 4,
-    stallMinRounds: 10,      // non-legacy rounds (drill + non-drill) at the current difficulty
-    stallCompareRounds: 5,   // mean accuracy of the last 5 vs the 5 before that
+    stallMinRounds: 10,      // counted rounds at the current difficulty
+    stallCompareRounds: 5,   // pooled accuracy of the last 5 counted rounds vs the 5 before that
     stallMinGainPts: 2.0,    // stalled unless the last 5 beat the previous 5 by at least this
     labAccuracyPct: 90,      // suggest a mode's lab when its window accuracy is below this
-    labs: { sub: "sublab", mul: "mullab" } // v1 mode -> lab mode offered as an optional plan item
+    labs: { sub: "sublab", mul: "mullab" }, // v1 mode -> lab mode offered as an optional plan item
+    // Mul Lab extra: Combine instead of Facts while any of these is not at
+    // Advance, unless Facts' last-3-round pooled accuracy is below factsKeepPct.
+    combineWhenNotAdvance: [["add", "advanced"], ["mul", "intermediate"]],
+    factsKeepRounds: 3,
+    factsKeepPct: 95
   },
 
-  // Drill (weak-spot) rounds: each question's target tag is drawn by weight.
-  // weight = max(missRate / missRateUnit, medianLatency / speedTarget) for tags
-  // with >= minAttempts in the last historyQuestions answered, non-legacy
-  // questions of that mode+difficulty; other tags get defaultWeight.
+  // Drill (weak-spot) rounds. Weak tags come from the last historyRounds rounds
+  // (counted + drill, same mode+difficulty, no legacy/labs). A tag is weak with
+  // >= weakMinAttempts, miss rate >= weakMissRatePct, and miss rate >=
+  // weakRelativeMult x the overall miss rate of those rounds. targetedFraction
+  // of questions go round-robin across weak tags; the rest are the normal mix.
   drill: {
-    unweightedFraction: 0.2,
-    missRateUnit: 0.05,
-    historyQuestions: 200,
-    minAttempts: 3,
-    defaultWeight: 1,
-    maxTriesPerQuestion: 200,
-    tagUniverseSamples: 2000
+    historyRounds: 10,
+    weakMinAttempts: 15,
+    weakMissRatePct: 10,
+    weakRelativeMult: 1.5,
+    targetedFraction: 0.6,
+    maxTriesPerQuestion: 200
   },
 
   // Intermediate add/sub: reject operands < minOperand, second operand 0,
@@ -402,20 +427,25 @@ var SETTINGS = {
     }
   },
 
-  // Mul Lab: practice-only multiplication facts. Logged as mode "mullab",
-  // difficulty "facts", sublab=false. Never enters gates or Today's plan rounds.
+  // Mul Lab: practice-only multiplication drills. Logged as mode "mullab",
+  // difficulty = stage id, sublab=false. Never enters gates or Today's plan rounds.
   mulLab: {
-    drills: ["facts"],
-    drillLabels: { facts: "Facts" },
-    drillDescriptions: { facts: "6-9 facts (7 × 8) and tens facts (60 × 7)" },
+    drills: ["facts", "combine"],
+    drillLabels: { facts: "Facts", combine: "Combine" },
+    drillDescriptions: {
+      facts: "6-9 facts (7 × 8) and tens facts (60 × 7)",
+      combine: "Add a tens partial and a ones partial across a hundred (360 + 48)"
+    },
     facts: {
       tensFraction: 0.5,
       single: { a: [6, 9], b: [2, 9] }, // a × b, factors in random order
       tens: { a: [2, 9], b: [6, 9] }    // (a*10) × b
     },
+    // A = t*d*10, B = o*d (same d), kept only when (A % 100) + B >= 100.
+    combine: { t: [1, 9], d: [2, 9], o: [2, 9] },
     // Display-only speed references (ms); never used by any gate.
     // Keys: a tag, "all", or "!tag" for answers without that tag.
-    speedRefMs: { facts: { "!tensfact": 2000, tensfact: 3000 } },
+    speedRefMs: { facts: { "!tensfact": 2000, tensfact: 3000 }, combine: { all: 3000 } },
     speedRefLabels: { "!tensfact": "single-digit" }
   },
 
@@ -423,7 +453,8 @@ var SETTINGS = {
     rounds: "mma_rounds",
     questions: "mma_questions",
     unlocked: "mma_unlocked",
-    flashMs: "mma_flash_ms"
+    flashMs: "mma_flash_ms",
+    roundSeconds: "mma_round_seconds"
   },
 
   modeLabels: { add: "Addition", sub: "Subtraction", mul: "Multiplication", div: "Division", sublab: "Sub Lab", mullab: "Mul Lab" },
@@ -745,7 +776,24 @@ function genMulFacts() {
   return { question: (swap ? b + " × " + a : a + " × " + b), answer: a * b, tags: ["fact_x" + key] };
 }
 
-var MULLAB_GENERATORS = { facts: genMulFacts };
+// Combine: A + B with A = t*d*10, B = o*d (same d), where the ones-and-tens
+// part of A plus B crosses a hundred: (A % 100) + B >= 100. Pairs that don't
+// cross are rejected. d = 2 (max 80 + 18) and d = 5 (max 50 + 45) never
+// qualify, so reachable d is 3, 4, 6-9. Tag combine:x<d>.
+function genMulCombine() {
+  var c = SETTINGS.mulLab.combine;
+  var t, d, o, A, B;
+  do {
+    t = randInt(c.t[0], c.t[1]);
+    d = randInt(c.d[0], c.d[1]);
+    o = randInt(c.o[0], c.o[1]);
+    A = t * d * 10;
+    B = o * d;
+  } while ((A % 100) + B < 100);
+  return { question: A + " + " + B, answer: A + B, tags: ["combine:x" + d] };
+}
+
+var MULLAB_GENERATORS = { facts: genMulFacts, combine: genMulCombine };
 
 function genMulLab(drillId) {
   return MULLAB_GENERATORS[drillId]();
@@ -758,7 +806,7 @@ var GENERATORS = { add: genAdd, sub: genSub, mul: genMul, div: genDiv, sublab: g
 // plan / drill-weight filter also rejects lab rows explicitly (isLabMode).
 var LABS = {
   sublab: { forMode: "sub", config: SETTINGS.subLab, intro: "Sub-skill drills for subtraction." },
-  mullab: { forMode: "mul", config: SETTINGS.mulLab, intro: "Multiplication facts: 6-9 tables and tens facts." }
+  mullab: { forMode: "mul", config: SETTINGS.mulLab, intro: "Multiplication facts (6-9 tables, tens facts) and combining partials." }
 };
 function isLabMode(mode) {
   return Object.prototype.hasOwnProperty.call(LABS, mode);
@@ -788,82 +836,52 @@ function generateUnique(mode, difficulty, seenSet, targetTag) {
 }
 
 /* ============================================================
-   DRILL WEIGHTING
+   DRILL TAG SELECTION
    ============================================================ */
-function median(nums) {
-  if (!nums.length) return 0;
-  var s = nums.slice().sort(function (x, y) { return x - y; });
-  var mid = Math.floor(s.length / 2);
-  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+// Rounds whose questions feed drill tag selection: the last historyRounds
+// counted + drill rounds of mode+difficulty (no legacy, no labs), newest first.
+function drillHistoryRounds(rounds, mode, difficulty) {
+  return rounds
+    .filter(function (r) {
+      return r.mode === mode && r.difficulty === difficulty && !r.legacy && !r.sublab && !isLabMode(r.mode) &&
+        (r.drill || (Number(r.asked) || 0) >= SETTINGS.gate.minAnswered);
+    })
+    .sort(function (a, b) { return new Date(b.timestamp) - new Date(a.timestamp); })
+    .slice(0, SETTINGS.drill.historyRounds);
 }
 
-// Every tag the current generator can produce for mode+difficulty.
-function tagUniverse(mode, difficulty) {
-  var seen = {};
-  var out = [];
-  for (var i = 0; i < SETTINGS.drill.tagUniverseSamples; i++) {
-    var tags = generate(mode, difficulty).tags;
-    for (var t = 0; t < tags.length; t++) {
-      if (!seen[tags[t]]) { seen[tags[t]] = true; out.push(tags[t]); }
-    }
-  }
-  return out.sort();
-}
-
-// [{tag, weight, attempts}] for drill target-tag sampling.
-function drillTagWeights(mode, difficulty, questions, universe) {
+// Weak tags for drill content, worst miss rate first. A tag is weak with
+// >= weakMinAttempts, miss rate >= weakMissRatePct, and miss rate >=
+// weakRelativeMult x the overall miss rate across the history rounds.
+function drillWeakTags(rounds, questions, mode, difficulty) {
   var d = SETTINGS.drill;
-  var hist = questions.filter(function (q) {
-    return q.mode === mode && q.difficulty === difficulty && !q.legacy && !q.sublab && !isLabMode(q.mode) && !q.skipped;
-  }).slice(-d.historyQuestions);
-  var stats = {};
-  for (var i = 0; i < hist.length; i++) {
-    var tags = tagsForRow(hist[i]);
-    for (var t = 0; t < tags.length; t++) {
-      var s = stats[tags[t]] || (stats[tags[t]] = { attempts: 0, misses: 0, latencies: [] });
-      s.attempts++;
-      if (!hist[i].correct) s.misses++;
-      s.latencies.push(hist[i].latency_ms || 0);
-    }
-  }
-  var target = SETTINGS.speedTargetMs[mode][difficulty];
-  var tagList = universe || tagUniverse(mode, difficulty);
-  return tagList.map(function (tag) {
-    var s = stats[tag];
-    if (!s || s.attempts < d.minAttempts) {
-      return { tag: tag, weight: d.defaultWeight, attempts: s ? s.attempts : 0 };
-    }
-    var w = Math.max((s.misses / s.attempts) / d.missRateUnit, median(s.latencies) / target);
-    var missRate = s.misses / s.attempts;
-    var avg = s.latencies.reduce(function (sum, x) { return sum + x; }, 0) / s.attempts;
-    return {
-      tag: tag, weight: w, attempts: s.attempts, missRate: missRate, avgLatency: avg,
-      accuracyWeak: isAccuracyWeakTag({ attempts: s.attempts, missRate: missRate }),
-      speedFocus: isSpeedFocusTag({ attempts: s.attempts, avgLatency: avg }, target)
-    };
-  });
+  var ids = {};
+  drillHistoryRounds(rounds, mode, difficulty).forEach(function (r) { ids[r.round_id] = true; });
+  var answered = questions.filter(function (q) { return ids[q.round_id] && !q.skipped; });
+  if (!answered.length) return [];
+  var overall = answered.filter(function (q) { return !q.correct; }).length / answered.length;
+  return computeTagStats(answered)
+    .filter(function (t) {
+      return t.attempts >= d.weakMinAttempts && t.missRate * 100 >= d.weakMissRatePct &&
+        t.missRate >= d.weakRelativeMult * overall;
+    })
+    .sort(function (a, b) { return b.missRate - a.missRate || b.attempts - a.attempts; })
+    .map(function (t) { return t.tag; });
 }
 
-// Targeted drill slots go to accuracy-weak tags first. Speed-focus tags are
-// used only when no tag is accuracy-weak; with neither, every candidate tag.
-function drillTargetPool(weights) {
-  var acc = weights.filter(function (w) { return w.accuracyWeak; });
-  if (acc.length) return acc;
-  var speed = weights.filter(function (w) { return w.speedFocus; });
-  if (speed.length) return speed;
-  return weights;
+// Target tags for a drill round: weak tags; else the tags that triggered the
+// gate's Drill tag rule; else none (normal mix).
+function drillTargetTags(rounds, questions, mode, difficulty, gate) {
+  var weak = drillWeakTags(rounds, questions, mode, difficulty);
+  if (weak.length) return weak;
+  return (gate && gate.drillTags) ? gate.drillTags.map(function (t) { return t.tag; }) : [];
 }
 
-function pickWeightedTag(weights) {
-  var total = weights.reduce(function (sum, w) { return sum + w.weight; }, 0);
-  if (!weights.length) return null;
-  if (!(total > 0)) return weights[Math.floor(Math.random() * weights.length)].tag;
-  var r = Math.random() * total;
-  for (var i = 0; i < weights.length; i++) {
-    r -= weights[i].weight;
-    if (r < 0) return weights[i].tag;
-  }
-  return weights[weights.length - 1].tag;
+// Slot i (0-based) of a drill round is targeted when it adds one to
+// floor(n * targetedFraction): exactly 3 of every 5 at 0.6.
+function isTargetedDrillSlot(i) {
+  var f = SETTINGS.drill.targetedFraction;
+  return Math.floor((i + 1) * f + 1e-9) > Math.floor(i * f + 1e-9);
 }
 
 /* ============================================================
@@ -941,16 +959,37 @@ function errorBreakdownRounds(rounds, mode, difficulty, windowRounds) {
 /* ============================================================
    TAG STATS / GATES
    ============================================================ */
-// Gate window. Lab rounds (Sub Lab, Mul Lab) are practice only: excluded by the
-// sublab flag and by lab mode (labs are not in SETTINGS.modes), like legacy rows.
-function getQualifyingRounds(rounds, mode, difficulty) {
+// Counted rounds for mode+difficulty, newest first: non-drill, non-legacy,
+// non-lab, with >= minAnswered answered. Lab rounds (Sub Lab, Mul Lab) are
+// excluded by the sublab flag and by lab mode (labs are not in SETTINGS.modes).
+function countedRounds(rounds, mode, difficulty) {
   return rounds
     .filter(function (r) {
       return r.mode === mode && r.difficulty === difficulty &&
-        !r.drill && !r.legacy && !r.sublab && !isLabMode(r.mode) && r.asked >= SETTINGS.gate.minAnswered;
+        !r.drill && !r.legacy && !r.sublab && !isLabMode(r.mode) && (Number(r.asked) || 0) >= SETTINGS.gate.minAnswered;
     })
-    .sort(function (a, b) { return new Date(b.timestamp) - new Date(a.timestamp); })
-    .slice(0, SETTINGS.gate.windowSize);
+    .sort(function (a, b) { return new Date(b.timestamp) - new Date(a.timestamp); });
+}
+
+// Gate window: walk back through counted rounds, newest first, until the
+// window holds >= windowMinQuestions answered. Min windowMinRounds, max windowMaxRounds.
+function buildWindow(counted) {
+  var g = SETTINGS.gate;
+  var win = [], total = 0;
+  for (var i = 0; i < counted.length && win.length < g.windowMaxRounds; i++) {
+    if (win.length >= g.windowMinRounds && total >= g.windowMinQuestions) break;
+    win.push(counted[i]);
+    total += Number(counted[i].asked) || 0;
+  }
+  return win;
+}
+
+function getQualifyingRounds(rounds, mode, difficulty) {
+  return buildWindow(countedRounds(rounds, mode, difficulty));
+}
+
+function windowAnswered(windowRounds) {
+  return windowRounds.reduce(function (s, r) { return s + (Number(r.asked) || 0); }, 0);
 }
 
 function computeTagStats(questions) {
@@ -991,9 +1030,9 @@ function weakestTags(tagStats, n) {
     .slice(0, n);
 }
 
-// Accuracy-weak: enough attempts and miss rate at/above the Drill threshold.
-function isAccuracyWeakTag(t) {
-  return t.attempts >= SETTINGS.gate.tagMinAttempts && (t.missRate * 100) >= SETTINGS.gate.tagMissRatePct;
+// Drill tag rule: >= drillTagMinAttempts in the window and miss rate >= drillTagMissRatePct.
+function isDrillTag(t) {
+  return t.attempts >= SETTINGS.gate.drillTagMinAttempts && (t.missRate * 100) >= SETTINGS.gate.drillTagMissRatePct;
 }
 
 // Speed focus: enough attempts and avg latency >= speedFocusMult x target.
@@ -1018,9 +1057,12 @@ function windowAvgLatency(windowRounds) {
 }
 
 function computeGate(mode, difficulty, roundsOverride, questionsOverride) {
+  var g = SETTINGS.gate;
   var rounds = roundsOverride || getRounds();
   var allQuestions = questionsOverride || getQuestions();
-  var windowRounds = getQualifyingRounds(rounds, mode, difficulty);
+  var counted = countedRounds(rounds, mode, difficulty);
+  var windowRounds = buildWindow(counted);
+  var answered = windowAnswered(windowRounds);
   var roundIds = {};
   for (var i = 0; i < windowRounds.length; i++) roundIds[windowRounds[i].round_id] = true;
   var windowQuestions = allQuestions.filter(function (q) { return roundIds[q.round_id]; });
@@ -1032,36 +1074,49 @@ function computeGate(mode, difficulty, roundsOverride, questionsOverride) {
   var speedFocus = tagStats
     .filter(function (t) { return isSpeedFocusTag(t, speedTarget); })
     .sort(function (a, b) { return b.avgLatency - a.avgLatency; });
+  var drillTags = tagStats.filter(isDrillTag).sort(function (a, b) { return b.missRate - a.missRate; });
 
   function result(status, label, reason) {
     return {
       status: status, label: label, reason: reason || "",
-      window: windowRounds, tagStats: tagStats, pooledAccuracy: pooledAccuracy,
+      window: windowRounds, windowAnswered: answered, tagStats: tagStats, pooledAccuracy: pooledAccuracy,
       avgLatency: avgLatency, speedTarget: speedTarget, speedCeiling: ceiling,
-      speedFocus: speedFocus
+      speedFocus: speedFocus, drillTags: drillTags
     };
   }
 
-  if (windowRounds.length < SETTINGS.gate.windowSize) {
-    return result("Calibrating", "Calibrating (" + windowRounds.length + "/" + SETTINGS.gate.windowSize + ")");
+  if (counted.length < g.windowMinRounds || answered < g.windowMinQuestions) {
+    return result("Calibrating", "Calibrating (" + Math.min(counted.length, g.windowMinRounds) + "/" + g.windowMinRounds +
+      ", " + answered + "/" + g.windowMinQuestions + " q)");
   }
 
-  // Drill is accuracy-only.
-  var anyBelowDrill = windowRounds.some(function (r) { return r.accuracy < SETTINGS.gate.drillAccuracyPct; });
-  var weakTag = tagStats.some(isAccuracyWeakTag);
-  if (anyBelowDrill || weakTag) {
-    return result("Drill", "Drill", anyBelowDrill
-      ? "A window round is below " + SETTINGS.gate.drillAccuracyPct + "% accuracy."
-      : "A tag has a miss rate of " + SETTINGS.gate.tagMissRatePct + "% or more.");
+  var pooledTxt = "Pooled " + fmtPct(pooledAccuracy);
+  // Drill is accuracy-only and checked before Advance.
+  if (pooledAccuracy < g.drillPooledPct) {
+    return result("Drill", "Drill", pooledTxt + "; below " + g.drillPooledPct + "%");
+  }
+  if (windowRounds.some(function (r) { return roundAccuracy(r) < g.drillRoundPct; })) {
+    return result("Drill", "Drill", pooledTxt + "; a round below " + g.drillRoundPct + "%");
+  }
+  if (drillTags.length) {
+    var t = drillTags[0];
+    return result("Drill", "Drill", "Tag " + t.tag + ": " + fmtPct(t.missRate * 100) + " miss over " + t.attempts + " tries");
   }
 
-  var accuracyOk = windowRounds.every(function (r) { return r.accuracy >= SETTINGS.gate.advanceAccuracyPct; });
+  var pooledOk = pooledAccuracy >= g.advancePooledPct;
+  var roundsOk = windowRounds.every(function (r) { return roundAccuracy(r) >= g.advanceRoundPct; });
   var speedOk = avgLatency != null && avgLatency <= ceiling;
-  if (accuracyOk && speedOk) return result("Advance", "Advance");
+  if (pooledOk && roundsOk && speedOk) return result("Advance", "Advance");
 
-  return result("Hold", "Hold", accuracyOk
-    ? "Accuracy passing; speed above ceiling."
-    : "Every window round needs " + SETTINGS.gate.advanceAccuracyPct + "% accuracy.");
+  if (!pooledOk) return result("Hold", "Hold", pooledTxt + "; need " + g.advancePooledPct + "%");
+  if (!roundsOk) return result("Hold", "Hold", pooledTxt + "; one round below " + g.advanceRoundPct + "%");
+  return result("Hold", "Hold", "Accuracy passing; speed above ceiling");
+}
+
+// Round accuracy from correct/asked (falls back to the stored accuracy).
+function roundAccuracy(r) {
+  var asked = Number(r.asked) || 0;
+  return asked > 0 ? (Number(r.correct) || 0) / asked * 100 : (Number(r.accuracy) || 0);
 }
 
 // Sum correct / sum answered across the window, as a percentage. null if empty.
@@ -1074,8 +1129,13 @@ function pooledWindowAccuracy(windowRounds) {
   return asked > 0 ? (correct / asked * 100) : null;
 }
 
+// "92.5% over 74 q", or "-" with no window.
+function pooledText(gate) {
+  return gate.pooledAccuracy == null ? "-" : fmtPct(gate.pooledAccuracy) + " over " + gate.windowAnswered + " q";
+}
+
 function gateText(gate) {
-  return gate.label + (gate.pooledAccuracy == null ? "" : " · pooled " + fmtPct(gate.pooledAccuracy)) +
+  return gate.label + (gate.pooledAccuracy == null ? "" : " · pooled " + pooledText(gate)) +
     (gate.reason ? " · " + gate.reason : "");
 }
 
@@ -1197,7 +1257,7 @@ function parseLegacyRow(cols) {
     timestamp: timestamp,
     mode: mode,
     difficulty: difficulty,
-    round_seconds: isNaN(round_seconds) ? SETTINGS.roundSeconds : round_seconds,
+    round_seconds: isNaN(round_seconds) ? SETTINGS.legacyRoundSeconds : round_seconds,
     asked: asked,
     correct: isNaN(correct) ? 0 : correct,
     accuracy: isNaN(accuracy) ? 0 : accuracy,
@@ -1340,8 +1400,6 @@ function renderDashboard() {
     etRounds.forEach(function (r) { etIds[r.round_id] = true; });
     var etCounts = errorTypeCounts(questions.filter(function (q) { return etIds[q.round_id]; }));
 
-    var lastN = gate.window.length;
-    var pooledAcc = gate.pooledAccuracy;
     var avgTime = gate.avgLatency;
 
     var card = document.createElement("div");
@@ -1361,7 +1419,7 @@ function renderDashboard() {
       (stalled ? '<span class="badge stalled">Stalled</span>' : '') + '</span></div>' +
       '<div class="muted">Level: ' + level + '</div>' +
       '<div class="stats-line">' +
-        '<div class="stat">Pooled acc (last ' + lastN + '/3)<b>' + (pooledAcc == null ? "-" : fmtPct(pooledAcc)) + '</b></div>' +
+        '<div class="stat">Pooled acc (' + gate.window.length + ' rounds)<b>' + pooledText(gate) + '</b></div>' +
         '<div class="stat">Avg time<b>' + speedGoalText(avgTime, mode, level) + '</b></div>' +
       '</div>' +
       (gate.reason ? '<div class="muted">' + gate.reason + '</div>' : '') +
@@ -1391,6 +1449,7 @@ function renderDashboard() {
     soonContainer.appendChild(row);
   }
 
+  renderSettings();
   bindDashboardActions();
 }
 
@@ -1413,6 +1472,42 @@ function bindDashboardActions() {
   for (var k = 0; k < labBtns.length; k++) {
     labBtns[k].onclick = function () { openLab(this.getAttribute("data-open-lab")); };
   }
+  var labStartBtns = document.querySelectorAll("[data-lab-start]");
+  for (var m = 0; m < labStartBtns.length; m++) {
+    labStartBtns[m].onclick = function () {
+      var parts = this.getAttribute("data-lab-start").split("|");
+      startRound(parts[0], parts[1], false);
+    };
+  }
+}
+
+/* ============================================================
+   SETTINGS SCREEN
+   ============================================================ */
+// ROUND_SECONDS: stored in mma_round_seconds. Before this setting existed the
+// length was a fixed 300 s and nothing was stored, so a missing or invalid value
+// means the user never chose one: use roundSecondsDefault (180).
+function getRoundSeconds() {
+  var v = Number(readJSON(SETTINGS.storageKeys.roundSeconds, SETTINGS.roundSecondsDefault));
+  return SETTINGS.roundSecondsOptions.indexOf(v) === -1 ? SETTINGS.roundSecondsDefault : v;
+}
+function setRoundSeconds(sec) {
+  if (SETTINGS.roundSecondsOptions.indexOf(sec) === -1) return;
+  writeJSON(SETTINGS.storageKeys.roundSeconds, sec);
+}
+
+function renderSettings() {
+  var opts = $("round-length-options");
+  if (!opts) return;
+  var current = getRoundSeconds();
+  opts.innerHTML = "";
+  SETTINGS.roundSecondsOptions.forEach(function (sec) {
+    var b = document.createElement("button");
+    b.className = "action secondary opt-btn" + (sec === current ? " selected" : "");
+    b.textContent = (sec / 60) + " min";
+    b.onclick = function () { setRoundSeconds(sec); renderSettings(); };
+    opts.appendChild(b);
+  });
 }
 
 /* ============================================================
@@ -1494,21 +1589,34 @@ function practiceRounds(rounds, mode, difficulty) {
     .sort(function (a, b) { return new Date(a.timestamp) - new Date(b.timestamp); });
 }
 
-function meanAccuracy(rs) {
-  return rs.reduce(function (s, r) { return s + (Number(r.accuracy) || 0); }, 0) / rs.length;
-}
-
-// Stalled: >= stallMinRounds practice rounds at this difficulty, the mean
-// accuracy of the last 5 is not at least stallMinGainPts above the mean of the
-// 5 before that, and the gate is not Advance.
+// Stalled: >= stallMinRounds counted rounds at this difficulty, the pooled
+// (question-weighted) accuracy of the last 5 counted rounds is not at least
+// stallMinGainPts above that of the 5 before, and the gate is not Advance.
 function isStalled(rounds, mode, difficulty, gate) {
   var c = SETTINGS.plan;
   if (gate && gate.status === "Advance") return false;
-  var rs = practiceRounds(rounds, mode, difficulty);
+  var rs = countedRounds(rounds, mode, difficulty); // newest first
   if (rs.length < c.stallMinRounds) return false;
   var n = c.stallCompareRounds;
-  var last = rs.slice(-n), prev = rs.slice(-2 * n, -n);
-  return meanAccuracy(last) - meanAccuracy(prev) < c.stallMinGainPts;
+  var last = rs.slice(0, n), prev = rs.slice(n, 2 * n);
+  return pooledWindowAccuracy(last) - pooledWindowAccuracy(prev) < c.stallMinGainPts;
+}
+
+// Mul Lab stage for the plan extra: Combine while add advanced or mul
+// intermediate is not at Advance, unless Facts' last-3-round pooled accuracy
+// is below factsKeepPct (then Facts).
+function mulLabPlanStage(rounds, questions) {
+  var c = SETTINGS.plan;
+  var facts = rounds
+    .filter(function (r) { return r.mode === "mullab" && r.difficulty === "facts"; })
+    .sort(function (a, b) { return new Date(b.timestamp) - new Date(a.timestamp); })
+    .slice(0, c.factsKeepRounds);
+  var factsAcc = pooledWindowAccuracy(facts);
+  if (factsAcc != null && factsAcc < c.factsKeepPct) return "facts";
+  var needCombine = c.combineWhenNotAdvance.some(function (md) {
+    return computeGate(md[0], md[1], rounds, questions).status !== "Advance";
+  });
+  return needCombine ? "combine" : "facts";
 }
 
 // Today's plan, max SETTINGS.plan.maxRounds rounds, one per mode:
@@ -1553,7 +1661,8 @@ function buildPlan(rounds, questions) {
   var labs = [];
   items.forEach(function (it) {
     var lab = SETTINGS.plan.labs[it.mode];
-    if (lab && it.accuracy != null && it.accuracy < SETTINGS.plan.labAccuracyPct) labs.push({ lab: lab, forMode: it.mode });
+    if (!lab || it.accuracy == null || it.accuracy >= SETTINGS.plan.labAccuracyPct) return;
+    labs.push({ lab: lab, forMode: it.mode, stage: lab === "mullab" ? mulLabPlanStage(rounds, questions) : null });
   });
 
   var focus = entries.filter(function (e) { return e.gate.speedFocus.length; })
@@ -1577,8 +1686,11 @@ function buildTodaysPlan() {
   plan.labs.forEach(function (l) {
     var item = document.createElement("div");
     item.className = "plan-item";
-    item.innerHTML = '<span>Optional: ' + SETTINGS.modeLabels[l.lab] + '</span>' +
-      '<button ' + btn + ' data-open-lab="' + l.lab + '">Open</button>';
+    item.innerHTML = l.stage
+      ? '<span>Optional: ' + SETTINGS.modeLabels[l.lab] + ' &rsaquo; ' + LABS[l.lab].config.drillLabels[l.stage] + '</span>' +
+        '<button ' + btn + ' data-lab-start="' + l.lab + '|' + l.stage + '">Go</button>'
+      : '<span>Optional: ' + SETTINGS.modeLabels[l.lab] + '</span>' +
+        '<button ' + btn + ' data-open-lab="' + l.lab + '">Open</button>';
     listEl.appendChild(item);
   });
   // Speed focus: non-blocking, listed separately from drill items.
@@ -1604,7 +1716,8 @@ function startRound(mode, difficulty, drill) {
   var sublab = mode === "sublab"; // logged flag keeps its meaning: Sub Lab only
   // Labs are practice only: no gate before/after.
   var gateBefore = lab ? null : computeGate(mode, difficulty, rounds, questions);
-  var drillWeights = drill ? drillTagWeights(mode, difficulty, questions) : [];
+  var drillTags = drill ? drillTargetTags(rounds, questions, mode, difficulty, gateBefore) : [];
+  var seconds = getRoundSeconds();
 
   round = {
     mode: mode,
@@ -1616,7 +1729,8 @@ function startRound(mode, difficulty, drill) {
     flashHandle: null,
     roundId: makeRoundId(),
     startedAt: Date.now(),
-    endsAt: Date.now() + SETTINGS.roundSeconds * 1000,
+    roundSeconds: seconds,
+    endsAt: Date.now() + seconds * 1000,
     seen: {},
     log: [],
     current: null,
@@ -1626,7 +1740,9 @@ function startRound(mode, difficulty, drill) {
     step1Answer: "",
     answered: false,
     gateBefore: gateBefore,
-    drillWeights: drillWeights,
+    drillTags: drillTags,
+    drillSlot: 0,
+    drillTagIndex: 0,
     timerHandle: null,
     ended: false
   };
@@ -1646,7 +1762,7 @@ function tickTimer() {
     endRound();
     return;
   }
-  var pct = Math.max(0, remaining / (SETTINGS.roundSeconds * 1000));
+  var pct = Math.max(0, remaining / (round.roundSeconds * 1000));
   $("timer-bar").style.width = (pct * 100) + "%";
   $("timer-num").textContent = Math.ceil(remaining / 1000) + "s";
 }
@@ -1654,8 +1770,13 @@ function tickTimer() {
 function pickNextQuestion() {
   var seenSet = { has: function (q) { return !!round.seen[q]; } };
   var targetTag = null;
-  if (round.drill && round.drillWeights.length && Math.random() >= SETTINGS.drill.unweightedFraction) {
-    targetTag = pickWeightedTag(drillTargetPool(round.drillWeights));
+  // Drill: targetedFraction of slots go round-robin across the target tags.
+  if (round.drill && round.drillTags.length) {
+    if (isTargetedDrillSlot(round.drillSlot)) {
+      targetTag = round.drillTags[round.drillTagIndex % round.drillTags.length];
+      round.drillTagIndex++;
+    }
+    round.drillSlot++;
   }
   var cand = generateUnique(round.mode, round.difficulty, seenSet, targetTag);
   round.seen[cand.question] = true;
@@ -1915,7 +2036,7 @@ function endRound() {
     timestamp: nowISO(),
     mode: round.mode,
     difficulty: round.difficulty,
-    round_seconds: SETTINGS.roundSeconds,
+    round_seconds: round.roundSeconds,
     asked: asked,
     correct: correct,
     accuracy: Math.round(accuracy * 10) / 10,
@@ -1934,6 +2055,78 @@ function endRound() {
   var gateAfter = round.lab ? null : computeGate(round.mode, round.difficulty, getRounds(), getQuestions());
   renderSummary(round, roundRecord, round.gateBefore, gateAfter);
   showView("summary");
+}
+
+/* ---------- Miss review breakdowns (display only) ---------- */
+var BREAKDOWN_RE = /^\s*(\d+)\s*([+\-×÷])\s*(\d+)/;
+
+// Place-value parts of n, highest first, zeros dropped: 437 -> [400, 30, 7].
+function placeParts(n) {
+  var digits = String(n).split("");
+  var parts = [];
+  for (var i = 0; i < digits.length; i++) {
+    var v = Number(digits[i]) * Math.pow(10, digits.length - 1 - i);
+    if (v) parts.push(v);
+  }
+  return parts;
+}
+
+// add: column partials, e.g. "437 + 386: 700 + 110 + 13 = 823".
+function addBreakdown(a, b) {
+  var len = Math.max(String(a).length, String(b).length);
+  var parts = [];
+  for (var p = len - 1; p >= 0; p--) {
+    var unit = Math.pow(10, p);
+    parts.push((Math.floor(a / unit) % 10 + Math.floor(b / unit) % 10) * unit);
+  }
+  var shown = parts.filter(function (x) { return x; });
+  if (shown.length < 2) return a + " + " + b + " = " + (a + b);
+  return a + " + " + b + ": " + shown.join(" + ") + " = " + (a + b);
+}
+
+// sub: take off the leading place of b, then the rest,
+// e.g. "854 - 566: 854 - 500 = 354, 354 - 66 = 288".
+function subBreakdown(a, b) {
+  var lead = placeParts(b)[0] || 0;
+  var rest = b - lead;
+  if (!lead || !rest) return a + " - " + b + " = " + (a - b);
+  var mid = a - lead;
+  return a + " - " + b + ": " + a + " - " + lead + " = " + mid + ", " + mid + " - " + rest + " = " + (a - b);
+}
+
+// mul: tens partial + ones partial, e.g. "68 × 6: 360 + 48 = 408". With a
+// 2-digit second factor the split is on that factor: "47 × 36: 1410 + 282 = 1692".
+function mulBreakdown(a, b) {
+  var top = a, bot = b;
+  if (String(b).length > String(a).length) { top = b; bot = a; }
+  var split = bot < 10 ? top : bot, other = bot < 10 ? bot : top;
+  var tens = split - split % 10, ones = split % 10;
+  if (!tens || !ones) return a + " × " + b + " = " + (a * b);
+  return a + " × " + b + ": " + (tens * other) + " + " + (ones * other) + " = " + (a * b);
+}
+
+// div: check by multiplying back, e.g. "444 ÷ 12: 37 × 12 = 444".
+function divBreakdown(a, b) {
+  return a + " ÷ " + b + ": " + (a / b) + " × " + b + " = " + a;
+}
+
+// mullab combine: column view, e.g. "360 + 48: 60 + 48 = 108, so 300 + 108 = 408".
+function combineBreakdown(A, B) {
+  var low = A % 100, high = A - low;
+  return A + " + " + B + ": " + low + " + " + B + " = " + (low + B) + ", so " + high + " + " + (low + B) + " = " + (A + B);
+}
+
+// Breakdown line for a missed question, or "" (other labs: correct answer only).
+function missBreakdown(mode, difficulty, question) {
+  var m = BREAKDOWN_RE.exec(String(question || ""));
+  if (!m) return "";
+  var a = Number(m[1]), op = m[2], b = Number(m[3]);
+  if (mode === "add" && op === "+") return addBreakdown(a, b);
+  if (mode === "sub" && op === "-") return subBreakdown(a, b);
+  if (mode === "mul" && op === "×") return mulBreakdown(a, b);
+  if (mode === "div" && op === "÷" && b) return divBreakdown(a, b);
+  if (mode === "mullab" && difficulty === "combine" && op === "+") return combineBreakdown(a, b);
+  return "";
 }
 
 // Display-only speed reference text for a lab round. Never used by gates.
@@ -2002,7 +2195,9 @@ function renderSummary(roundState, record, gateBefore, gateAfter) {
       var steps = m.step1_expected !== undefined && m.stepped !== false;
       var you = steps ? m.step1_answer + " → " + m.user_answer : m.user_answer;
       var right = steps ? m.step1_expected + " → " + m.correct_answer : m.correct_answer;
-      row.innerHTML = '<span>' + m.question + '</span><span>you: ' + you + ' · correct: ' + right + '</span>';
+      var breakdown = missBreakdown(m.mode, m.difficulty, m.question);
+      row.innerHTML = '<div class="miss-top"><span>' + m.question + '</span><span>you: ' + you + ' · correct: ' + right + '</span></div>' +
+        (breakdown ? '<div class="miss-break">' + breakdown + '</div>' : '');
       missesEl.appendChild(row);
     });
   }
@@ -2080,6 +2275,73 @@ function handleExportQuestions() {
 }
 
 /* ============================================================
+   SELF-TEST (?selftest=1, results to the console)
+   ============================================================ */
+// Synthetic data only; never reads or writes stored rounds or questions.
+function runSelfTest() {
+  var lines = [], passed = 0, failed = 0;
+  function check(name, ok, detail) {
+    if (ok) passed++; else failed++;
+    lines.push((ok ? "ok   - " : "FAIL - ") + name + (detail ? " (" + detail + ")" : ""));
+  }
+  var base = Date.UTC(2026, 0, 1);
+  // Rounds listed newest first; timestamps descend so order is unambiguous.
+  function mk(specs) {
+    return specs.map(function (sp, i) {
+      return { timestamp: new Date(base - i * 60000).toISOString(), mode: "add", difficulty: "intermediate",
+        round_seconds: 180, asked: sp[0], correct: sp[1], accuracy: Math.round(sp[1] / sp[0] * 1000) / 10,
+        avg_time_ms: 3000, round_id: "st" + i, drill: false, legacy: false, sublab: false };
+    });
+  }
+  function rep(n, spec) { var out = []; for (var i = 0; i < n; i++) out.push(spec); return out; }
+
+  // a) window building
+  var w17 = getQualifyingRounds(mk(rep(10, [17, 17])), "add", "intermediate");
+  check("17-q rounds: window stops at >= 60 q", w17.length === 4 && windowAnswered(w17) === 68,
+    w17.length + " rounds, " + windowAnswered(w17) + " q");
+  var wBig = getQualifyingRounds(mk(rep(10, [40, 40])), "add", "intermediate");
+  check("40-q rounds: minimum 3 rounds", wBig.length === 3, wBig.length + " rounds, " + windowAnswered(wBig) + " q");
+  var wSmall = getQualifyingRounds(mk(rep(10, [8, 8])), "add", "intermediate");
+  check("8-q rounds: maximum 6 rounds", wSmall.length === 6, wSmall.length + " rounds, " + windowAnswered(wSmall) + " q");
+  var gSmall = computeGate("add", "intermediate", mk(rep(10, [8, 8])), []);
+  check("6 rounds under 60 q: Calibrating", gSmall.status === "Calibrating", gSmall.label);
+  var wShort = getQualifyingRounds(mk([[17, 17], [7, 7], [17, 17], [17, 17], [17, 17]]), "add", "intermediate");
+  check("rounds under 8 answered are not counted", wShort.length === 4 && wShort.every(function (r) { return r.asked >= 8; }),
+    wShort.length + " rounds");
+
+  // b) gate outcomes
+  var g1 = computeGate("add", "intermediate", mk([[40, 37], [40, 37], [40, 37]]), []);
+  check("pooled 92.5% -> not Advance", g1.status !== "Advance" && Math.abs(g1.pooledAccuracy - 92.5) < 1e-9,
+    g1.label + " · " + fmtPct(g1.pooledAccuracy) + " · " + g1.reason);
+  var g2 = computeGate("add", "intermediate", mk([[40, 40], [40, 39], [20, 17]]), []);
+  check("pooled 96% with a round at 85% -> Hold", g2.status === "Hold" && Math.abs(g2.pooledAccuracy - 96) < 1e-9,
+    g2.label + " · " + fmtPct(g2.pooledAccuracy) + " · " + g2.reason);
+  var g3 = computeGate("add", "intermediate", mk([[40, 36], [40, 35], [20, 18]]), []);
+  check("pooled 89% -> Drill", g3.status === "Drill" && Math.abs(g3.pooledAccuracy - 89) < 1e-9,
+    g3.label + " · " + fmtPct(g3.pooledAccuracy) + " · " + g3.reason);
+
+  // c) combine generator
+  var bad = 0, sample = "";
+  for (var i = 0; i < 500; i++) {
+    var q = genMulCombine();
+    var m = /^(\d+) \+ (\d+)$/.exec(q.question);
+    var A = Number(m[1]), B = Number(m[2]), d = Number(q.tags[0].split("x")[1]);
+    var t = A / (10 * d), o = B / d;
+    var ok = (A % 100) + B >= 100 && t === Math.floor(t) && t >= 1 && t <= 9 &&
+      o === Math.floor(o) && o >= 2 && o <= 9 && d >= 2 && d <= 9 && q.answer === A + B;
+    if (!ok) { bad++; if (!sample) sample = q.question + " " + q.tags.join("|"); }
+  }
+  check("combine: 500 samples cross 100 and share d", bad === 0, bad ? bad + " bad, e.g. " + sample : "500/500");
+
+  var summary = "Self-test: " + passed + " passed, " + failed + " failed";
+  if (typeof console !== "undefined") {
+    console.log(summary);
+    lines.forEach(function (l) { console.log("  " + l); });
+  }
+  return { passed: passed, failed: failed, lines: lines };
+}
+
+/* ============================================================
    INIT
    ============================================================ */
 function bindStaticEvents() {
@@ -2122,6 +2384,7 @@ function init() {
   showView("home");
 
   setupServiceWorker();
+  if (/[?&]selftest=1(&|$)/.test(window.location.search || "")) runSelfTest();
 }
 
 /* ============================================================
