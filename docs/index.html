@@ -435,7 +435,7 @@ var SETTINGS = {
     combine: { t: [1, 9], d: [2, 9], o: [2, 9] },
     // Display-only speed references (ms); never used by any gate.
     // Keys: a tag, "all", or "!tag" for answers without that tag.
-    speedRefMs: { facts: { "!tensfact": 2000, tensfact: 3000 }, combine: { all: 3000 } },
+    speedRefMs: { facts: { "!tensfact": 2000, tensfact: 3000 }, combine: { all: 4000 } },
     speedRefLabels: { "!tensfact": "single-digit" }
   },
 
@@ -2265,13 +2265,12 @@ function runSelfTest() {
   var addAdv = mkm("add", "advanced", rep(3, [20, 20]), "aa");
   var addHold = mkm("add", "advanced", rep(3, [20, 18]), "ah");
   var mulAdv = mkm("mul", "intermediate", rep(3, [20, 20]), "ma");
-  var mulHold = mkm("mul", "intermediate", rep(3, [100, 93]), "mh");
   var gAddHold = computeGate("add", "advanced", addHold, []);
   check("add adv Hold, mul Advance, no Combine answers -> Combine suggested",
     gAddHold.status === "Hold" && combineSuggested(addHold.concat(mulAdv), []), "add adv " + gAddHold.label);
-  check("mul Hold, Combine 56/60 (93%) -> Combine suggested", combineSuggested(addAdv.concat(mulHold), combineQs(60, 56)));
-  check("mul Hold, Combine 58/60 (97%) -> not suggested", !combineSuggested(addAdv.concat(mulHold), combineQs(60, 58)));
   check("both Advance -> no Combine suggestion", !combineSuggested(addAdv.concat(mulAdv), []));
+  check("add adv Hold, last 60 Combine at 95% -> not suggested", !combineSuggested(addHold.concat(mulAdv), combineQs(60, 57)));
+  check("add adv Hold, last 60 Combine at 93% -> suggested", combineSuggested(addHold.concat(mulAdv), combineQs(60, 56)));
 
   // c) combine generator
   var bad = 0, sample = "";

@@ -110,7 +110,7 @@ test("combine round is logged as mullab/combine, sublab=false, never in a gate",
   assert.strictEqual(r.sublab, false);
   assert.strictEqual(a.getQuestions()[0].question, q.question + " = ?");
   assert.strictEqual(a.getQualifyingRounds(a.getRounds(), "mullab", "combine").length, 0);
-  assert.ok(/Avg .* vs ref 3000ms/.test(a.__els["sum-speed-ref"].textContent), a.__els["sum-speed-ref"].textContent);
+  assert.ok(/Avg .* vs ref 4000ms/.test(a.__els["sum-speed-ref"].textContent), a.__els["sum-speed-ref"].textContent);
 });
 
 test("Combine is in the Mul Lab stage picker", () => {
