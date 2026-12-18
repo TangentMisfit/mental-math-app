@@ -267,12 +267,12 @@ test("gate window ignores a round flagged sublab even if mode matched", () => {
   assert.strictEqual(app.computeGate("sub", "advanced", rounds, []).status, "Calibrating");
 });
 
-test("Today's plan never contains sublab", () => {
-  const a = loadApp();
-  a.saveRounds([{ timestamp: new Date().toISOString(), mode: "sublab", difficulty: "flash", asked: 20, correct: 1, accuracy: 5,
-    avg_time_ms: 9000, round_id: "s1", drill: false, legacy: false, sublab: true }]);
-  a.buildTodaysPlan();
-  assert.ok(!/sublab|Sub Lab/.test(a.__els["plan-list"].innerHTML));
+test("Sub Lab rounds never trigger the Sub Lab suggestion or a stall", () => {
+  const rs = [];
+  for (let i = 0; i < 12; i++) rs.push({ timestamp: new Date(Date.UTC(2026, 0, 1) + i * 60000).toISOString(), mode: "sublab",
+    difficulty: "flash", asked: 20, correct: 1, accuracy: 5, avg_time_ms: 9000, round_id: "s" + i, drill: false, legacy: false, sublab: true });
+  assert.ok(!app.labSuggested(rs, "sub", "intermediate"));
+  assert.ok(!app.isStalled(rs, "sub", "intermediate", { status: "Hold" }));
 });
 
 test("scaffold single input: correct final answer is graded correct in one submit", () => {

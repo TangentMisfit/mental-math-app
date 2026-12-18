@@ -1,4 +1,4 @@
-// v1.7.0: in-app self-test, round length, Mul Lab Combine, plan stage, miss review.
+// v1.7.0: in-app self-test, round length, Mul Lab Combine, Combine suggestion, miss review.
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
@@ -124,7 +124,7 @@ test("combine: d = 2 and d = 5 never qualify; d 3, 4, 6-9 all reachable", () => 
   assert.deepStrictEqual(Object.keys(ds).sort(), ["combine:x3", "combine:x4", "combine:x6", "combine:x7", "combine:x8", "combine:x9"]);
 });
 
-console.log("Plan: Mul Lab stage");
+console.log("Combine suggestion");
 
 function mulRounds(accs, mode, difficulty, prefix) {
   return accs.map((acc, i) => ({ timestamp: new Date(Date.UTC(2026, 0, 1) + i * 60000).toISOString(), mode: mode || "mul",
@@ -132,33 +132,15 @@ function mulRounds(accs, mode, difficulty, prefix) {
     round_id: (prefix || "mm") + i, drill: false, legacy: false }));
 }
 
-test("mul below 90%: extra is Mul Lab > Combine while mul intermediate is not at Advance", () => {
-  const plan = app.buildPlan(mulRounds([70, 75, 81]), []);
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(plan.labs)), [{ lab: "mullab", forMode: "mul", stage: "combine" }]);
+test("Combine suggested while add advanced or mul intermediate is not at Advance (no Combine answers yet)", () => {
+  assert.ok(app.combineSuggested(mulRounds([93, 93, 93]), []));
+  assert.ok(app.combineSuggested([], []));
 });
 
-test("Facts kept when its last-3-round pooled accuracy is < 95%", () => {
-  const facts = mulRounds([100, 100, 100, 80], "mullab", "facts", "f"); // last 3: 100/100/80 = 93.3%
-  const plan = app.buildPlan(mulRounds([70, 75, 81]).concat(facts), []);
-  assert.strictEqual(plan.labs[0].stage, "facts");
-  const good = mulRounds([80, 96, 95, 97], "mullab", "facts", "g"); // last 3: 96%
-  assert.strictEqual(app.buildPlan(mulRounds([70, 75, 81]).concat(good), []).labs[0].stage, "combine");
-});
-
-test("no Mul Lab extra when add advanced and mul intermediate are both at Advance", () => {
+test("no Combine suggestion when add advanced and mul intermediate are both at Advance", () => {
   const rounds = mulRounds([100, 100, 100], "add", "advanced", "aa").concat(mulRounds([100, 100, 100], "mul", "intermediate", "mi"));
-  assert.strictEqual(app.mulLabPlanStage(rounds, []), null);
-  assert.strictEqual(app.buildPlan(rounds, []).labs.filter((l) => l.lab === "mullab").length, 0);
-  assert.strictEqual(app.mulLabPlanStage(rounds.slice(0, 3), []), "combine");
-});
-
-test("Mul Lab extra shown even when mul is not in the plan or is at/above 90%", () => {
-  // mul intermediate Hold at 93% pooled; add advanced has no rounds (Calibrating)
-  const plan = app.buildPlan(mulRounds([93, 93, 93]), []);
-  assert.strictEqual(plan.labs.filter((l) => l.lab === "mullab").length, 1);
-  // no rounds at all: mul is planned only as Start, extra still offered once
-  const empty = app.buildPlan([], []);
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(empty.labs)), [{ lab: "mullab", forMode: "mul", stage: "combine" }]);
+  assert.ok(!app.combineSuggested(rounds, []));
+  assert.ok(app.combineSuggested(rounds.slice(0, 3), []));
 });
 
 console.log("Stall rule");

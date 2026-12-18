@@ -115,7 +115,7 @@ Evaluate in this order; first match wins:
 
 Round accuracy is computed from `correct / asked`.
 
-**Speed focus** (non-blocking signal): any tag with >= 3 attempts in the same window and avg latency >= 1.5× speed target. Shown on the dashboard card and on a separate "Speed focus" line in Today's plan. Never changes gate status.
+**Speed focus** (non-blocking signal): any tag with >= 3 attempts in the same window and avg latency >= 1.5× speed target. Shown on the dashboard card. Never changes gate status.
 
 Speed targets are goals, not gates. Displayed as avg vs goal plus the advance ceiling, e.g. "4.9s / goal 4.5s · ceiling 6.8s".
 
@@ -131,17 +131,12 @@ Speed targets (ms):
 Weakest tags (dashboard): rank by miss rate, tiebreak by avg latency, minimum 3 attempts, over the window.
 
 ## Features
-- **Home dashboard**: one card per mode showing level, gate status (with Drill/Hold reason), a "Stalled" badge when the stall rule below holds, pooled window accuracy with the window question count (e.g. "92.5% over 74 q"), avg time vs goal and ceiling, top 2 weakest tags, speed-focus tags.
+- **Home dashboard**: one card per mode showing level, gate status (with Drill/Hold reason), a "Stalled" badge (see Mode card suggestions), pooled window accuracy with the window question count (e.g. "92.5% over 74 q"), avg time vs goal and ceiling, top 2 weakest tags, speed-focus tags, and any "Suggested:" lines.
+- **Mode card suggestions** (`SETTINGS.suggest`; display only, the card's buttons work as before; all computed at the mode's current difficulty):
+  - **Stalled** (`isStalled`): >= 10 counted rounds, the pooled (question-weighted) accuracy of the last 5 counted rounds is not at least 2.0 points above that of the 5 before those, and the gate is not Advance. Shows a "Stalled" badge.
+  - **Lab** (`labSuggested`): "Suggested: Sub Lab" on the sub card and "Suggested: Mul Lab" on the mul card when the pooled accuracy of that mode's last 3 counted rounds is below 90%. No counted rounds -> no suggestion.
+  - **Combine** (`combineSuggested`): "Suggested: Combine" on the add and mul cards when (add advanced OR mul intermediate is not at Advance) AND accuracy over the most recent 60 answered (non-skipped) Mul Lab Combine questions is below 95%. Fewer than 60 Combine answers counts as below.
 - **Settings** (home card): "Round length" 2 / 3 / 5 min (see ROUND_SECONDS).
-- **Today's plan** (`buildPlan`; tunables in `SETTINGS.plan`): max 4 rounds, at most 1 per v1 mode, each mode at its current difficulty. "Practice rounds" = non-legacy, non-lab rounds (drill + non-drill) at that mode+difficulty. Priority order:
-  1. **Start**: modes whose current difficulty has 0 practice rounds. Label "Start".
-  2. **Calibrating**: modes in Calibrating.
-  3. **Everything else**, sorted by pooled window accuracy, lowest first. Drill-status modes get a weak-spot (drill) round; others a normal round labeled with their gate status.
-  - **Stall cap**: a mode+difficulty is stalled when it has >= 10 counted rounds, the pooled (question-weighted) accuracy of its last 5 counted rounds is not at least 2.0 points above the pooled accuracy of the 5 before those, and its gate is not Advance. A stalled mode gets at most 1 round, labeled "Maintenance (stalled)", always a normal (non-drill) round, keeping its place in the order above. Its mode card shows "Stalled".
-  - **Optional lab items** after the max-4 plan rounds. Not counted toward the 4.
-    - Sub Lab: when sub is a planned mode and its pooled window accuracy is below 90%, "Optional: Sub Lab", which opens the lab screen.
-    - Mul Lab (`mulLabPlanStage`): at most one item, shown when EITHER add advanced OR mul intermediate is not at Advance, regardless of whether mul is in the plan or its pooled accuracy. Stage: "Optional: Mul Lab › Combine", unless the pooled accuracy of the last 3 Mul Lab Facts rounds is < 95% (then "› Facts"); no Facts rounds yet counts as not below 95%. Both at Advance -> no Mul Lab item. The Go button starts that stage directly.
-  - Speed-focus tags are listed on a separate "Speed focus" line, not as plan items.
 - **Weak-spot round** (modes in Drill), logged `drill=true`. Drill tag selection (`SETTINGS.drill`):
   - History: the last 10 rounds of the same mode+difficulty that are counted rounds or drill rounds (no legacy, no labs), and their answered (non-skipped) questions.
   - Weak tag: >= 15 attempts, miss rate >= 10%, and miss rate >= 1.5× the overall miss rate across those 10 rounds. Ordered by miss rate, worst first.
@@ -155,14 +150,15 @@ Weakest tags (dashboard): rank by miss rate, tiebreak by avg latency, minimum 3 
   - div: check, e.g. "444 ÷ 12: 37 × 12 = 444".
   - Mul Lab combine: column view, e.g. "360 + 48: 60 + 48 = 108, so 300 + 108 = 408".
   - Other labs (Sub Lab, Mul Lab facts): no breakdown line; the correct answer only.
-- **Self-test**: open the app with `?selftest=1`; `runSelfTest()` logs results to the console. Synthetic data only, never touches stored data. Checks window building (17-q rounds stop at >= 60 q; min 3, max 6 rounds), gate outcomes (pooled 92.5% -> not Advance; pooled 96% with a round at 85% -> Hold; pooled 89% -> Drill), the Mul Lab plan extra (add adv Hold + mul Advance -> Combine; add adv Advance + mul Hold at 93% pooled -> Combine; both Advance -> no Mul Lab extra), and 500 Combine samples. `tests/selftest.js` runs it under node.
+  - Ones-digit check (`onesCheckLine`; modes sub and div only, not labs): one extra line, only when the check would have caught the miss, with real numbers. sub `a - b`, answer u: if (u + b) mod 10 != a mod 10, "Check: u + b ends in X, a ends in Y." div `a ÷ d`: if (u × d) mod 10 != a mod 10, "Check: u × d ends in X, a ends in Y." Display only: no CSV, gate, drill, or error_type change.
+- **Self-test**: open the app with `?selftest=1`; `runSelfTest()` logs results to the console. Synthetic data only, never touches stored data. Checks window building (17-q rounds stop at >= 60 q; min 3, max 6 rounds), gate outcomes (pooled 92.5% -> not Advance; pooled 96% with a round at 85% -> Hold; pooled 89% -> Drill), the Combine suggestion (add adv Hold + mul Advance, no Combine answers -> suggested; mul Hold with Combine 56/60 -> suggested, 58/60 -> not; both Advance -> not), and 500 Combine samples. `tests/selftest.js` runs it under node.
 - Dark mode via `prefers-color-scheme`.
 
 ## Sub Lab (v1.x)
 Practice-only subtraction sub-skill drills, opened from the Sub Lab button on the Subtraction card. Purpose: reduce working-memory load in 3-digit subtraction by drilling rounding the subtrahend and adjusting.
 
 - Logged to the normal round and question logs with mode `sublab`, difficulty = drill id, `sublab=true`, `drill=false`. Full per-question data, so it appears in CSV export.
-- **Excluded from every gate window and from Today's plan rules** (never a plan round, never counted as a practice round), like legacy rows. The plan may only suggest opening the lab as an optional item: `getQualifyingRounds` rejects `sublab` rows and any lab mode (`isLabMode`), and mode `sublab` is not in `SETTINGS.modes`, so no gate, unlock, dashboard card, or plan round is ever computed for it. `practiceRounds` (plan Start counts), `countedRounds` (stall), and drill tag selection (`drillHistoryRounds`) also skip `sublab` and lab-mode rows.
+- **Excluded from every gate window, stall check, and lab suggestion**, like legacy rows: `getQualifyingRounds` rejects `sublab` rows and any lab mode (`isLabMode`), and mode `sublab` is not in `SETTINGS.modes`, so no gate, unlock, or dashboard card is ever computed for it. `countedRounds` (stall, lab suggestion) and drill tag selection (`drillHistoryRounds`) also skip `sublab` and lab-mode rows.
 - Same round length (ROUND_SECONDS), timer, skip, and empty-submit behavior as normal rounds. No repeated question text within a round.
 - Sub Lab screen (the shared lab screen, `view-lab`): one card per drill with last round's accuracy and avg latency, plus the flash duration setting.
 - Results: asked, correct, accuracy, avg latency vs the display-only speed reference, worst tag by miss rate (min 3 attempts), misses, 3 slowest. No gate status.
@@ -188,10 +184,10 @@ Scaffold rounding rule: r = next hundred above b if (r - b) <= 30, else r = next
 - Speed reference keys: `all`, a tag, or `!tag` (answers without that tag). Display only.
 
 ## Mul Lab (v1.x)
-Practice-only multiplication drills, opened from the Mul Lab button on the Multiplication card (and offered as an optional Today's plan item while add advanced or mul intermediate is not at Advance; see Today's plan). Stages (the lab screen's stage picker): **Facts** and **Combine**.
+Practice-only multiplication drills, opened from the Mul Lab button on the Multiplication card (the add and mul cards may show "Suggested: Combine"; the mul card may show "Suggested: Mul Lab"; see Mode card suggestions). Stages (the lab screen's stage picker): **Facts** and **Combine**.
 
 - Logged to the normal round and question logs with mode `mullab`, difficulty = stage id (`facts` or `combine`), `sublab=false`, `drill=false`.
-- **Excluded from every gate window and from Today's plan rules**, like Sub Lab: `getQualifyingRounds` and `practiceRounds` reject lab modes via `isLabMode`; `drillHistoryRounds` skips lab rows; `mullab` is not in `SETTINGS.modes`, so `computeGate`, `refreshUnlocks`, `renderDashboard`, and `buildPlan` never evaluate it; `startRound`/`endRound` compute no gate for lab rounds.
+- **Excluded from every gate window and stall check**, like Sub Lab: `getQualifyingRounds` and `countedRounds` reject lab modes via `isLabMode`; `drillHistoryRounds` skips lab rows; `mullab` is not in `SETTINGS.modes`, so `computeGate`, `refreshUnlocks`, and `renderDashboard` never evaluate it (its Combine answers feed only the Combine suggestion); `startRound`/`endRound` compute no gate for lab rounds.
 - Same round length (ROUND_SECONDS), timer, skip, empty-submit, and answered-lock behavior as normal rounds. Unique question text within a round until the distinct questions run out (~80 facts); after that the existing `generateUnique` fallback allows a repeat.
 - **Facts** (`SETTINGS.mulLab.facts`). Purpose: fix x6-x9 and tens-fact misses (e.g. 60 × 7 answered 560). Generator, 50/50:
   - Single-digit fact: `a × b`, a 6-9, b 2-9, factors shown in random order.
@@ -223,3 +219,4 @@ Practice-only multiplication drills, opened from the Mul Lab button on the Multi
 ## Changelog
 - **v1.7.0**: PWA update flow (network-first HTML, update banner, no reload mid-round). Round length setting (120/180/300 s, default 180) used by all rounds and logged in `round_seconds`. Pooled gates: counted rounds need >= 8 answered, window grows to >= 60 questions (3-6 rounds), Drill/Advance on pooled accuracy plus per-round floors (75% / 88%) and a tag rule (>= 8 attempts, >= 20% miss); mode card shows "X% over N q"; stall rule uses question-weighted pooled accuracy of counted rounds. Drill tag selection from the last 10 rounds (weak tag: >= 15 attempts, >= 10% miss, >= 1.5× overall miss rate), 60% targeted round-robin. Mul Lab Combine stage, and the plan's Mul Lab extra picks Combine or Facts. End-of-round miss review with a per-mode breakdown line. `?selftest=1` console self-test. No CSV column changes.
 - **v1.7.1**: Version bump only for the label: commit 11f71ce shipped the v1.7.0 features under the already-used v1.7.0 label (the PWA update release), so phones on it saw no version change; v1.7.1 makes the header and update banner show the new version. Today's plan Mul Lab extra now appears whenever add advanced or mul intermediate is not at Advance, independent of the planned rounds and mul's pooled accuracy (at most one; none when both are at Advance). Stage choice unchanged. Self-test covers the new trigger.
+- **v1.7.2**: Today's plan removed (UI, button, `buildPlan`, plan labels, `SETTINGS.plan`). Its lab and Combine suggestions and the Stalled badge now live on the mode cards (`SETTINGS.suggest`); the lab suggestion uses the last 3 counted rounds, Combine uses the last 60 Combine answers. Miss review adds a ones-digit check line for sub and div. No CSV, gate, or storage changes.

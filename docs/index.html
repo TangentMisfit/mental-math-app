@@ -100,11 +100,7 @@
     background: none; border: none; color: var(--accent); font-size: 13px; padding: 4px 0;
   }
 
-  #plan-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
-  .plan-item {
-    display: flex; justify-content: space-between; align-items: center;
-    background: var(--surface-2); border-radius: 10px; padding: 8px 12px; font-size: 13.5px;
-  }
+  .suggest-line { font-size: 13px; color: var(--accent); margin-top: 6px; }
 
   /* Round view */
   .timer-wrap { margin: 6px 0 18px; }
@@ -173,14 +169,6 @@
   <main>
     <section id="view-home" class="view active">
       <button class="update-banner" id="update-banner"></button>
-      <div id="plan-card" class="card" style="display:none;">
-        <h2>Today's plan</h2>
-        <div id="plan-list"></div>
-      </div>
-      <div class="btn-row" style="margin-bottom:12px;">
-        <button class="action" id="btn-build-plan">Build today's plan</button>
-      </div>
-
       <div id="mode-cards"></div>
 
       <div class="card">
@@ -269,7 +257,7 @@
     <section id="view-lab" class="view">
       <div class="card">
         <h2 id="lab-title">Lab</h2>
-        <div class="muted"><span id="lab-intro"></span> Practice only: never counted toward gates or Today's plan rounds.</div>
+        <div class="muted"><span id="lab-intro"></span> Practice only: never counted toward gates.</div>
       </div>
       <div id="lab-drills"></div>
       <div class="card" id="lab-flash-card" style="display:none;">
@@ -301,7 +289,7 @@
    SETTINGS — every tunable value lives here
    ============================================================ */
 var SETTINGS = {
-  appVersion: "v1.7.1",
+  appVersion: "v1.7.2",
   // Round length (ROUND_SECONDS): chosen in Settings, stored in mma_round_seconds.
   // Applies to normal, drill, and lab rounds; round_seconds logs the value used.
   roundSecondsOptions: [120, 180, 300],
@@ -358,19 +346,21 @@ var SETTINGS = {
     weakTagCount: 2 // weakest tags shown on the dashboard
   },
 
-  // Today's plan. See buildPlan for the priority order.
-  plan: {
-    maxRounds: 4,
+  // Mode card suggestions and the Stalled badge (display only).
+  suggest: {
     stallMinRounds: 10,      // counted rounds at the current difficulty
     stallCompareRounds: 5,   // pooled accuracy of the last 5 counted rounds vs the 5 before that
     stallMinGainPts: 2.0,    // stalled unless the last 5 beat the previous 5 by at least this
-    labAccuracyPct: 90,      // suggest a mode's lab when its window accuracy is below this
-    labs: { sub: "sublab", mul: "mullab" }, // v1 mode -> lab mode offered as an optional plan item
-    // Mul Lab extra: Combine instead of Facts while any of these is not at
-    // Advance, unless Facts' last-3-round pooled accuracy is below factsKeepPct.
+    labs: { sub: "sublab", mul: "mullab" }, // v1 mode -> its lab (card button + suggestion)
+    labRecentRounds: 3,      // "Suggested: <lab>" when the pooled accuracy of the
+    labAccuracyPct: 90,      //   last 3 counted rounds is below this
+    // "Suggested: Combine" on these cards while any of combineWhenNotAdvance is
+    // not at Advance AND the last combineRecentAnswers Combine answers are below
+    // combineAccuracyPct (fewer than combineRecentAnswers counts as below).
+    combineCards: ["add", "mul"],
     combineWhenNotAdvance: [["add", "advanced"], ["mul", "intermediate"]],
-    factsKeepRounds: 3,
-    factsKeepPct: 95
+    combineRecentAnswers: 60,
+    combineAccuracyPct: 95
   },
 
   // Drill (weak-spot) rounds. Weak tags come from the last historyRounds rounds
@@ -400,7 +390,7 @@ var SETTINGS = {
   feedbackDelayMs: 1100,
 
   // Sub Lab: practice-only subtraction drills. Logged as mode "sublab",
-  // difficulty = drill id, sublab=true. Never enters gates or Today's plan.
+  // difficulty = drill id, sublab=true. Never enters gates.
   subLab: {
     drills: ["complement", "scaffold", "nearround", "flash"],
     drillLabels: {
@@ -428,7 +418,7 @@ var SETTINGS = {
   },
 
   // Mul Lab: practice-only multiplication drills. Logged as mode "mullab",
-  // difficulty = stage id, sublab=false. Never enters gates or Today's plan rounds.
+  // difficulty = stage id, sublab=false. Never enters gates.
   mulLab: {
     drills: ["facts", "combine"],
     drillLabels: { facts: "Facts", combine: "Combine" },
@@ -802,8 +792,8 @@ function genMulLab(drillId) {
 var GENERATORS = { add: genAdd, sub: genSub, mul: genMul, div: genDiv, sublab: genSubLab, mullab: genMulLab };
 
 // Practice-only labs. A lab mode is never in SETTINGS.modes, so no gate,
-// unlock, dashboard card, or plan round is computed for it, and every gate /
-// plan / drill-weight filter also rejects lab rows explicitly (isLabMode).
+// unlock, or dashboard card is computed for it, and every gate / stall /
+// drill-weight filter also rejects lab rows explicitly (isLabMode).
 var LABS = {
   sublab: { forMode: "sub", config: SETTINGS.subLab, intro: "Sub-skill drills for subtraction." },
   mullab: { forMode: "mul", config: SETTINGS.mulLab, intro: "Multiplication facts (6-9 tables, tens facts) and combining partials." }
@@ -1389,6 +1379,7 @@ function renderDashboard() {
 
   var container = $("mode-cards");
   container.innerHTML = "";
+  var combineSuggest = combineSuggested(rounds, questions);
 
   for (var i = 0; i < SETTINGS.modes.length; i++) {
     var mode = SETTINGS.modes[i];
@@ -1407,6 +1398,10 @@ function renderDashboard() {
 
     var badgeClass = gate.status.toLowerCase();
     var stalled = isStalled(rounds, mode, level, gate);
+    var labMode = SETTINGS.suggest.labs[mode];
+    var suggestions = [];
+    if (labMode && labSuggested(rounds, mode, level)) suggestions.push(SETTINGS.modeLabels[labMode]);
+    if (combineSuggest && SETTINGS.suggest.combineCards.indexOf(mode) !== -1) suggestions.push("Combine");
     var weakHtml = weak.length
       ? weak.map(function (w) { return w.tag + " (" + fmtPct(w.missRate * 100) + " miss)"; }).join(", ")
       : "not enough data yet";
@@ -1426,13 +1421,14 @@ function renderDashboard() {
       '<div class="tags-line">Weakest: ' + weakHtml + '</div>' +
       (gate.speedFocus.length ? '<div class="tags-line">Speed focus: ' + speedFocusHtml(gate.speedFocus) + '</div>' : '') +
       (etRounds.length ? '<div class="tags-line">Miss types (window + drills): ' + errorTypeBreakdownText(etCounts) + '</div>' : '') +
+      suggestions.map(function (sg) { return '<div class="suggest-line">Suggested: ' + sg + '</div>'; }).join("") +
       '<div class="btn-row">' +
         '<button class="action secondary" data-play="' + mode + '|beginner">Practice beginner</button>' +
         '<button class="action" data-play="' + mode + '|' + level + '">Practice ' + level + '</button>' +
       '</div>' +
       (advancedLocked ? '<div class="muted" style="margin-top:6px;">Advanced locked until intermediate reaches Advance.</div>' : '') +
-      (SETTINGS.plan.labs[mode] ? '<div class="btn-row" style="margin-top:8px;"><button class="action secondary" data-open-lab="' +
-        SETTINGS.plan.labs[mode] + '">' + SETTINGS.modeLabels[SETTINGS.plan.labs[mode]] + '</button></div>' : '') +
+      (labMode ? '<div class="btn-row" style="margin-top:8px;"><button class="action secondary" data-open-lab="' +
+        labMode + '">' + SETTINGS.modeLabels[labMode] + '</button></div>' : '') +
       (gate.status === "Drill" ? '<div class="btn-row" style="margin-top:8px;"><button class="action warn" data-drill="' + mode + '|' + level + '">Weak-spot round</button></div>' : '');
 
     container.appendChild(card);
@@ -1471,13 +1467,6 @@ function bindDashboardActions() {
   var labBtns = document.querySelectorAll("[data-open-lab]");
   for (var k = 0; k < labBtns.length; k++) {
     labBtns[k].onclick = function () { openLab(this.getAttribute("data-open-lab")); };
-  }
-  var labStartBtns = document.querySelectorAll("[data-lab-start]");
-  for (var m = 0; m < labStartBtns.length; m++) {
-    labStartBtns[m].onclick = function () {
-      var parts = this.getAttribute("data-lab-start").split("|");
-      startRound(parts[0], parts[1], false);
-    };
   }
 }
 
@@ -1582,18 +1571,11 @@ function renderLab(labMode) {
   });
 }
 
-// Non-legacy, non-lab rounds (drill + non-drill) at mode+difficulty, oldest first.
-function practiceRounds(rounds, mode, difficulty) {
-  return rounds
-    .filter(function (r) { return r.mode === mode && r.difficulty === difficulty && !r.legacy && !r.sublab && !isLabMode(r.mode); })
-    .sort(function (a, b) { return new Date(a.timestamp) - new Date(b.timestamp); });
-}
-
 // Stalled: >= stallMinRounds counted rounds at this difficulty, the pooled
 // (question-weighted) accuracy of the last 5 counted rounds is not at least
 // stallMinGainPts above that of the 5 before, and the gate is not Advance.
 function isStalled(rounds, mode, difficulty, gate) {
-  var c = SETTINGS.plan;
+  var c = SETTINGS.suggest;
   if (gate && gate.status === "Advance") return false;
   var rs = countedRounds(rounds, mode, difficulty); // newest first
   if (rs.length < c.stallMinRounds) return false;
@@ -1602,112 +1584,33 @@ function isStalled(rounds, mode, difficulty, gate) {
   return pooledWindowAccuracy(last) - pooledWindowAccuracy(prev) < c.stallMinGainPts;
 }
 
-// Mul Lab plan extra: offered while add advanced OR mul intermediate is not at
-// Advance, whether or not mul is in the plan. Stage: Combine, unless Facts'
-// last-3-round pooled accuracy is below factsKeepPct (then Facts). Returns the
-// stage, or null when both are at Advance (no Mul Lab extra).
-function mulLabPlanStage(rounds, questions) {
-  var c = SETTINGS.plan;
-  var facts = rounds
-    .filter(function (r) { return r.mode === "mullab" && r.difficulty === "facts"; })
-    .sort(function (a, b) { return new Date(b.timestamp) - new Date(a.timestamp); })
-    .slice(0, c.factsKeepRounds);
-  var needExtra = c.combineWhenNotAdvance.some(function (md) {
+// "Suggested: <lab>" on a mode card: the pooled accuracy of the mode's last
+// labRecentRounds counted rounds at its current difficulty is below
+// labAccuracyPct. No counted rounds -> no suggestion. Display only.
+function labSuggested(rounds, mode, difficulty) {
+  var c = SETTINGS.suggest;
+  if (!c.labs[mode]) return false;
+  var acc = pooledWindowAccuracy(countedRounds(rounds, mode, difficulty).slice(0, c.labRecentRounds));
+  return acc != null && acc < c.labAccuracyPct;
+}
+
+// "Suggested: Combine" (add and mul cards): any of combineWhenNotAdvance is not
+// at Advance AND accuracy over the most recent combineRecentAnswers answered
+// Mul Lab Combine questions is below combineAccuracyPct. Fewer answers than
+// that counts as below. Display only.
+function combineSuggested(rounds, questions) {
+  var c = SETTINGS.suggest;
+  var needed = c.combineWhenNotAdvance.some(function (md) {
     return computeGate(md[0], md[1], rounds, questions).status !== "Advance";
   });
-  if (!needExtra) return null;
-  var factsAcc = pooledWindowAccuracy(facts);
-  return factsAcc != null && factsAcc < c.factsKeepPct ? "facts" : "combine";
-}
-
-// Today's plan, max SETTINGS.plan.maxRounds rounds, one per mode:
-//   a) modes whose current difficulty has 0 practice rounds ("Start")
-//   b) modes in Calibrating
-//   c) the rest by window (pooled) accuracy, lowest first; Drill -> drill round
-// A stalled mode gets at most 1 round, labeled "Maintenance (stalled)", as a
-// normal (non-drill) round. Labs are appended as optional items for planned
-// modes whose window accuracy is below labAccuracyPct.
-function buildPlan(rounds, questions) {
-  var unlocked = refreshUnlocks(rounds, questions);
-  var entries = SETTINGS.modes.map(function (mode) {
-    var level = currentLevel(mode, unlocked);
-    var gate = computeGate(mode, level, rounds, questions);
-    return {
-      mode: mode, level: level, gate: gate,
-      count: practiceRounds(rounds, mode, level).length,
-      stalled: isStalled(rounds, mode, level, gate)
-    };
-  });
-  var start = entries.filter(function (e) { return e.count === 0; });
-  var calib = entries.filter(function (e) { return e.count > 0 && e.gate.status === "Calibrating"; });
-  var rest = entries.filter(function (e) { return e.count > 0 && e.gate.status !== "Calibrating"; })
-    .sort(function (a, b) { return a.gate.pooledAccuracy - b.gate.pooledAccuracy; });
-
-  var items = [];
-  var planned = {};
-  function add(e, group) {
-    if (planned[e.mode] || items.length >= SETTINGS.plan.maxRounds) return; // stall cap: 1 round per mode
-    planned[e.mode] = true;
-    var item = { mode: e.mode, level: e.level, group: group, status: e.gate.status, stalled: e.stalled,
-      accuracy: e.gate.pooledAccuracy, drill: false, label: e.gate.label };
-    if (group === "start") item.label = "Start";
-    if (group === "rest" && e.gate.status === "Drill") { item.drill = true; item.label = "Drill"; }
-    if (e.stalled) { item.drill = false; item.label = "Maintenance (stalled)"; }
-    items.push(item);
-  }
-  start.forEach(function (e) { add(e, "start"); });
-  calib.forEach(function (e) { add(e, "calibrating"); });
-  rest.forEach(function (e) { add(e, "rest"); });
-
-  var labs = [];
-  items.forEach(function (it) {
-    var lab = SETTINGS.plan.labs[it.mode];
-    if (!lab || lab === "mullab" || it.accuracy == null || it.accuracy >= SETTINGS.plan.labAccuracyPct) return;
-    labs.push({ lab: lab, forMode: it.mode, stage: null });
-  });
-  // At most one Mul Lab extra, independent of the planned rounds.
-  var mulStage = mulLabPlanStage(rounds, questions);
-  if (mulStage) labs.push({ lab: "mullab", forMode: "mul", stage: mulStage });
-
-  var focus = entries.filter(function (e) { return e.gate.speedFocus.length; })
-    .map(function (e) { return { mode: e.mode, level: e.level, speedFocus: e.gate.speedFocus }; });
-  return { items: items, labs: labs, speedFocus: focus };
-}
-
-function buildTodaysPlan() {
-  var plan = buildPlan(getRounds(), getQuestions());
-  var btn = 'class="action" style="flex:none;padding:6px 10px;"';
-
-  var listEl = $("plan-list");
-  listEl.innerHTML = "";
-  plan.items.forEach(function (p) {
-    var item = document.createElement("div");
-    item.className = "plan-item";
-    item.innerHTML = '<span>' + SETTINGS.modeLabels[p.mode] + ' &middot; ' + p.level + ' (' + p.label + ')</span>' +
-      '<button ' + btn + (p.drill ? ' data-drill="' : ' data-play="') + p.mode + '|' + p.level + '">Go</button>';
-    listEl.appendChild(item);
-  });
-  plan.labs.forEach(function (l) {
-    var item = document.createElement("div");
-    item.className = "plan-item";
-    item.innerHTML = l.stage
-      ? '<span>Optional: ' + SETTINGS.modeLabels[l.lab] + ' &rsaquo; ' + LABS[l.lab].config.drillLabels[l.stage] + '</span>' +
-        '<button ' + btn + ' data-lab-start="' + l.lab + '|' + l.stage + '">Go</button>'
-      : '<span>Optional: ' + SETTINGS.modeLabels[l.lab] + '</span>' +
-        '<button ' + btn + ' data-open-lab="' + l.lab + '">Open</button>';
-    listEl.appendChild(item);
-  });
-  // Speed focus: non-blocking, listed separately from drill items.
-  if (plan.speedFocus.length) {
-    var line = document.createElement("div");
-    line.className = "tags-line";
-    line.innerHTML = "Speed focus: " + plan.speedFocus.map(function (e) {
-      return SETTINGS.modeLabels[e.mode] + " &middot; " + e.level + " (" + speedFocusHtml(e.speedFocus) + ")";
-    }).join("; ");
-    listEl.appendChild(line);
-  }
-  $("plan-card").style.display = plan.items.length ? "block" : "none";
-  bindDashboardActions();
+  if (!needed) return false;
+  var recent = questions
+    .filter(function (q) { return q.mode === "mullab" && q.difficulty === "combine" && !q.skipped; })
+    .sort(function (a, b) { return new Date(b.timestamp) - new Date(a.timestamp); })
+    .slice(0, c.combineRecentAnswers);
+  if (recent.length < c.combineRecentAnswers) return true;
+  var correct = recent.filter(function (q) { return q.correct; }).length;
+  return correct / recent.length * 100 < c.combineAccuracyPct;
 }
 
 /* ============================================================
@@ -2120,6 +2023,23 @@ function combineBreakdown(A, B) {
   return A + " + " + B + ": " + low + " + " + B + " = " + (low + B) + ", so " + high + " + " + (low + B) + " = " + (A + B);
 }
 
+// Ones-digit check (sub and div only): a line when checking the user's answer's
+// ones digit would have caught the miss, else "". Display only.
+//   sub a - b: (u + b) mod 10 vs a mod 10. div a ÷ d: (u × d) mod 10 vs a mod 10.
+function onesCheckLine(mode, question, userAnswer) {
+  var m = BREAKDOWN_RE.exec(String(question || ""));
+  var u = String(userAnswer == null ? "" : userAnswer).trim();
+  if (!m || !/^-?\d+$/.test(u)) return "";
+  var a = Number(m[1]), op = m[2], b = Number(m[3]), n = Number(u);
+  function ones(x) { return ((x % 10) + 10) % 10; }
+  var back, sym;
+  if (mode === "sub" && op === "-") { back = n + b; sym = " + "; }
+  else if (mode === "div" && op === "÷") { back = n * b; sym = " × "; }
+  else return "";
+  if (ones(back) === ones(a)) return "";
+  return "Check: " + n + sym + b + " ends in " + ones(back) + ", " + a + " ends in " + ones(a) + ".";
+}
+
 // Breakdown line for a missed question, or "" (other labs: correct answer only).
 function missBreakdown(mode, difficulty, question) {
   var m = BREAKDOWN_RE.exec(String(question || ""));
@@ -2200,8 +2120,10 @@ function renderSummary(roundState, record, gateBefore, gateAfter) {
       var you = steps ? m.step1_answer + " → " + m.user_answer : m.user_answer;
       var right = steps ? m.step1_expected + " → " + m.correct_answer : m.correct_answer;
       var breakdown = missBreakdown(m.mode, m.difficulty, m.question);
+      var onesCheck = onesCheckLine(m.mode, m.question, m.user_answer);
       row.innerHTML = '<div class="miss-top"><span>' + m.question + '</span><span>you: ' + you + ' · correct: ' + right + '</span></div>' +
-        (breakdown ? '<div class="miss-break">' + breakdown + '</div>' : '');
+        (breakdown ? '<div class="miss-break">' + breakdown + '</div>' : '') +
+        (onesCheck ? '<div class="miss-break">' + onesCheck + '</div>' : '');
       missesEl.appendChild(row);
     });
   }
@@ -2324,7 +2246,7 @@ function runSelfTest() {
   check("pooled 89% -> Drill", g3.status === "Drill" && Math.abs(g3.pooledAccuracy - 89) < 1e-9,
     g3.label + " · " + fmtPct(g3.pooledAccuracy) + " · " + g3.reason);
 
-  // d) Mul Lab plan extra trigger
+  // d) Combine suggestion trigger (mode cards)
   function mkm(mode, difficulty, specs, prefix) {
     return specs.map(function (sp, i) {
       return { timestamp: new Date(base - i * 60000).toISOString(), mode: mode, difficulty: difficulty,
@@ -2332,23 +2254,24 @@ function runSelfTest() {
         avg_time_ms: 3000, round_id: prefix + i, drill: false, legacy: false, sublab: false };
     });
   }
-  function mulExtra(rs) {
-    return buildPlan(rs, []).labs.filter(function (l) { return l.lab === "mullab"; });
+  function combineQs(n, correct) {
+    var out = [];
+    for (var qi = 0; qi < n; qi++) {
+      out.push({ timestamp: new Date(base - qi * 1000).toISOString(), mode: "mullab", difficulty: "combine",
+        correct: qi < correct, skipped: false });
+    }
+    return out;
   }
   var addAdv = mkm("add", "advanced", rep(3, [20, 20]), "aa");
   var addHold = mkm("add", "advanced", rep(3, [20, 18]), "ah");
   var mulAdv = mkm("mul", "intermediate", rep(3, [20, 20]), "ma");
   var mulHold = mkm("mul", "intermediate", rep(3, [100, 93]), "mh");
-  var gAddHold = computeGate("add", "advanced", addHold, []), gMulHold = computeGate("mul", "intermediate", mulHold, []);
-  var e1 = mulExtra(addHold.concat(mulAdv));
-  check("add adv Hold, mul Advance -> Combine shown", gAddHold.status === "Hold" && e1.length === 1 && e1[0].stage === "combine",
-    "add adv " + gAddHold.label + ", extras " + e1.map(function (l) { return l.stage; }).join(","));
-  var e2 = mulExtra(addAdv.concat(mulHold));
-  check("add adv Advance, mul Hold at 93% -> Combine shown",
-    gMulHold.status === "Hold" && Math.abs(gMulHold.pooledAccuracy - 93) < 1e-9 && e2.length === 1 && e2[0].stage === "combine",
-    "mul " + gMulHold.label + " " + fmtPct(gMulHold.pooledAccuracy) + ", extras " + e2.map(function (l) { return l.stage; }).join(","));
-  var e3 = mulExtra(addAdv.concat(mulAdv));
-  check("both Advance -> no Mul Lab extra", e3.length === 0, e3.length + " Mul Lab extras");
+  var gAddHold = computeGate("add", "advanced", addHold, []);
+  check("add adv Hold, mul Advance, no Combine answers -> Combine suggested",
+    gAddHold.status === "Hold" && combineSuggested(addHold.concat(mulAdv), []), "add adv " + gAddHold.label);
+  check("mul Hold, Combine 56/60 (93%) -> Combine suggested", combineSuggested(addAdv.concat(mulHold), combineQs(60, 56)));
+  check("mul Hold, Combine 58/60 (97%) -> not suggested", !combineSuggested(addAdv.concat(mulHold), combineQs(60, 58)));
+  check("both Advance -> no Combine suggestion", !combineSuggested(addAdv.concat(mulAdv), []));
 
   // c) combine generator
   var bad = 0, sample = "";
@@ -2385,7 +2308,6 @@ function bindStaticEvents() {
     };
   }
 
-  $("btn-build-plan").onclick = buildTodaysPlan;
   $("btn-submit").onclick = submitAnswer;
   $("btn-skip").onclick = skipQuestion;
   $("btn-steps").onclick = useScaffoldSteps;

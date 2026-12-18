@@ -1,4 +1,4 @@
-// Mul Lab (facts drill): generator rules, logging, gate and plan exclusion.
+// Mul Lab (facts drill): generator rules, logging, gate exclusion.
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
@@ -121,11 +121,10 @@ function snapshot(a) {
     const g = a.computeGate(m, lvl, rounds, qs);
     return [m, lvl, g.label, g.pooledAccuracy, g.window.map((r) => r.round_id).join("/"), a.isStalled(rounds, m, lvl, g)].join(":");
   }).join(" | ");
-  const plan = a.buildPlan(rounds, qs);
-  return gates + " || " + JSON.stringify(plan.items);
+  return gates;
 }
 
-test("a mullab round at 50% accuracy changes no gate status or plan round", () => {
+test("a mullab round at 50% accuracy changes no gate status or stall", () => {
   const a = loadApp();
   seedNormal(a);
   const before = snapshot(a);
@@ -147,7 +146,6 @@ test("a mullab round at 50% accuracy changes no gate status or plan round", () =
   assert.strictEqual(r[0].sublab, false, "sublab column keeps its meaning");
   assert.strictEqual(r[0].drill, false);
   assert.strictEqual(a.getQualifyingRounds(a.getRounds(), "mullab", "facts").length, 0);
-  assert.strictEqual(a.practiceRounds(a.getRounds(), "mullab", "facts").length, 0);
   const qs = a.getQuestions().filter((q) => q.round_id === r[0].round_id);
   assert.strictEqual(qs.length, 20);
   qs.forEach((q) => { assert.strictEqual(q.mode, "mullab"); assert.strictEqual(q.sublab, false); });
@@ -172,13 +170,11 @@ test("even a lab-mode row with qualifying fields never enters a gate window or d
   assert.strictEqual(app.drillWeakTags([labRound], qs, "mul", "intermediate").length, 0);
 });
 
-test("Mul Lab is offered as an optional plan item when mul window accuracy < 90%", () => {
-  const a = loadApp();
+test("Mul Lab is suggested on the mul card when its last 3 counted rounds pool below 90%", () => {
   const rounds = [70, 75, 81].map((acc, i) => ({ timestamp: new Date(Date.UTC(2026, 0, 1) + i * 60000).toISOString(), mode: "mul",
     difficulty: "intermediate", asked: 100, correct: acc, accuracy: acc, avg_time_ms: 4000, round_id: "mm" + i, drill: false, legacy: false }));
-  const plan = a.buildPlan(rounds, []);
-  assert.deepStrictEqual(Array.from(plan.labs, (l) => l.lab), ["mullab"]);
-  assert.ok(plan.items.every((i) => i.mode !== "mullab"));
+  assert.ok(app.labSuggested(rounds, "mul", "intermediate"));
+  assert.ok(!app.labSuggested(rounds, "mullab", "facts"), "labs get no suggestion of their own");
 });
 
 test("lab screen renders Mul Lab without the flash card, Sub Lab with it", () => {
